@@ -59,7 +59,7 @@ _Avoid_: Word weight, target encoding, item score
 ### Profiling & Adaptive Policy
 
 **Behavioral Profile**:
-A six-dimensional summary of a learner's recent accuracy, modality balance, repeat improvement, temporal retention, hard-word performance, and session stability, shrunk toward the population average when history is small.
+A six-dimensional summary of a learner's recent text accuracy, recent listening accuracy, repeat improvement, temporal retention, hard-word performance, and session stability, shrunk toward the population average when history is small.
 _Avoid_: Learning style, CEFR level, student type
 
 **Profile Confidence**:
