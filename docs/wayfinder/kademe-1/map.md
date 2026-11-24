@@ -22,6 +22,7 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 <!-- One line per resolved ticket: - [Ticket Title](issues/NN-slug.md): one-line gist -->
 - [Audit DAS3H, Extended HLR, HistGradientBoosting API, and slam200 temporal & cold-start distributions](issues/01-model-and-data-audit.md): Verified DAS3H `{1/24, 1, 7, 30, +∞}` windows (`30d == +∞` on `slam200`), HLR `is_unseen`/BCE constraints, `sklearn 1.9.1` `NaN`+`monotonic_cst=-1` behavior, `GroupKFold` cold-start counts (`40` learners/fold, `1,200` `[:30]` rows, `<0.2%` OOF unseen words), `48/48` catalog coverage, and early-checkpoint shrinkage needs for 6D profiles.
 - [Lock temporal feature schema and GroupKFold + DEV evaluation protocol](issues/02-temporal-feature-and-eval-protocol.md): Locked 4 cumulative DAS3H windows ({1h, 1d, 7d, all} at word & word-format levels), 3-state prev-outcome × log(1+Δt) temporal core, m=10 hierarchical OOF word difficulty with monotonic Δt=-1 for HistGradientBoosting, 5-fold GroupKFold strict30 primary metric (DEV guardrail <=0.4034, ECE-10 calibration trigger).
+- [Specify Extended Half-Life Regression (HLR) parameterization and objective](issues/03-extended-hlr-specification.md): Locked p = p_0(x_static) * 2^(-dt_word/h(x_memory)) with compact OOF-difficulty memory vector, pure BCE + non-bias L2 (alpha=0), smooth log-space sigmoid half-life bounds [15m, 274d], logistic warm-start + h≈7d init + analytical-gradient L-BFGS-B.
 
 ## Not yet specified
 
