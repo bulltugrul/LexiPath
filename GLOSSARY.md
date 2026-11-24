@@ -48,6 +48,14 @@ _Avoid_: Mastery score, learning percentage, confidence
 The earliest thirty attempts of a previously unseen learner, used to evaluate how accurately a prediction model performs when personal history is sparse.
 _Avoid_: Early split, new-user dev set
 
+**Forgetting Window**:
+A cumulative lookback interval measured backward from the current attempt used to count prior successes and attempts for a target word.
+_Avoid_: Time bucket, bin, lag slot
+
+**Reference Difficulty**:
+The baseline success rate of a target word or word-format pair estimated from other learners, shrunk toward the overall average when observations are scarce.
+_Avoid_: Word weight, target encoding, item score
+
 ### Profiling & Adaptive Policy
 
 **Behavioral Profile**:
