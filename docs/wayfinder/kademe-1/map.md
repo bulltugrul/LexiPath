@@ -1,0 +1,36 @@
+# LexiPath v2 (Kademe 1) — Wayfinder Map
+
+Label: wayfinder:map
+
+## Destination
+
+Freeze the delivered Midterm state locally under git tag `v1-midterm` and build **LexiPath v2 (Kademe 1)** centered on the 48-word main application (`tutor_engine.py`): a temporal forgetting supervised model selected from a controlled bake-off (`DAS3H-LR` vs. extended `HLR` vs. monotonic `HistGradientBoosting`) prioritized on cold-start `GroupKFold` (first 30 targets) and temporal `DEV`, a 6-dimensional shrinkage + `profile_confidence` multi-snapshot K-Means profile, a cluster-driven dynamic round-composition and continuous `P(correct | Δt)` word-selection policy replacing rigid `if/else` rules, updated explainable UI, and single-shot `TEST` verification.
+
+## Notes
+
+- **Domain & Glossary**: Single-context domain model in [`GLOSSARY.md`](../../../GLOSSARY.md). Update inline when domain terms sharpen; record ADRs in `docs/adr/` only when hard-to-reverse + surprising + genuine trade-off.
+- **Execution override**: Unlike plan-only Wayfinder maps, this effort carries execution into the map once design decisions settle — ending in working v2 models, engine, UI, passing tests, and final `TEST` report on local branch `kademe-1`.
+- **Standing constraints**:
+  - **No `git push`** until explicitly requested by the user.
+  - Keep `output/submission/LexiPath_Midterm.zip`, `output/pdf/*.pdf`, `src/pilot.py`, and frozen v1 `.joblib` models untouched.
+  - Keep `data/prepared/slam200/test_exercises.jsonl` strictly unopened until the final single-shot verification step after the v2 winner is locked.
+- **Tracker conventions**: Local markdown tracker under `docs/wayfinder/kademe-1/issues/NN-<slug>.md` with `Type:` (`research`/`prototype`/`grilling`/`task`), `Status:` (`open`/`claimed`/`resolved`), `Blocked by:`, `## Question`, and `## Answer` on resolution. Always refer to tickets by title (wrapped as a link), never bare numbers.
+- **Skills to consult**: `wayfinder`, `grilling`, `domain-modeling`, `research`, `prototype`.
+
+## Decisions so far
+
+<!-- One line per resolved ticket: - [Ticket Title](issues/NN-slug.md): one-line gist -->
+
+## Not yet specified
+
+- **Post-hoc probability calibration & model artifact contract**: Whether the winning supervised model needs calibration (Platt/isotonic) on cold-start/DEV slices, and the exact saved-artifact format and metadata schema for `tutor_engine.py`.
+- **Legacy v1 SQLite learner migration**: Exact upgrade behavior for existing v1 learner records in `PROTOTYPE_students.sqlite3` once the v2 temporal history, 6D profile, and adaptive policy fields are finalized.
+- **Implementation, test suite, and final single-shot `TEST` verification**: Slicing the settled v2 design into code modules, regression/integration tests, and the one-time blind `TEST` evaluation + experiment comparison summary.
+
+## Out of scope
+
+- Deep learning / sequential knowledge tracing (`GRU`, `LSTM`, `Transformer`, `PLKT`, `PyTorch`) — belongs to Kademe 2.
+- Speech recognition / pronunciation scoring (`Whisper`, `Wav2Vec2`) and embedding-based free-text grading — belongs to Kademe 3.
+- Rewriting or migrating the 4-word `/pilot` application (`src/pilot.py`) to v2 models.
+- Acquiring new external datasets or expanding beyond `data/prepared/slam200` and the existing 48-word catalog.
+- Pushing commits, tags, or branches to GitHub (held locally per user instruction).
