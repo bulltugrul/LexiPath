@@ -20,6 +20,7 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 ## Decisions so far
 
 <!-- One line per resolved ticket: - [Ticket Title](issues/NN-slug.md): one-line gist -->
+- [Audit DAS3H, Extended HLR, HistGradientBoosting API, and slam200 temporal & cold-start distributions](issues/01-model-and-data-audit.md): Verified DAS3H `{1/24, 1, 7, 30, +∞}` windows (`30d == +∞` on `slam200`), HLR `is_unseen`/BCE constraints, `sklearn 1.9.1` `NaN`+`monotonic_cst=-1` behavior, `GroupKFold` cold-start counts (`40` learners/fold, `1,200` `[:30]` rows, `<0.2%` OOF unseen words), `48/48` catalog coverage, and early-checkpoint shrinkage needs for 6D profiles.
 
 ## Not yet specified
 
