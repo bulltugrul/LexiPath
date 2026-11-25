@@ -71,7 +71,7 @@ The nearest behavioral reference cluster assigned to a learner's current behavio
 _Avoid_: Permanent class, tier, cluster grade
 
 **Adaptive Policy**:
-The scoring and allocation mechanism that uses a learner's provisional group, profile confidence, and candidate recall probabilities to choose round composition and next questions.
+The scoring and allocation mechanism that uses a learner's behavioral profile, provisional group, profile confidence, and candidate recall probabilities to choose round composition and next questions.
 _Avoid_: Rule engine, scheduler, heuristic
 
 **Learning Zone**:
