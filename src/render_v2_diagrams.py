@@ -206,11 +206,11 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
     )
     box(
         21.2, 30.5, 17.6, 14.5,
-        'Offline Speech Pipeline',
+        'Speech Perception Layer',
         [
-            '• faster-whisper tiny (lang="es")',
-            '• 13-coeff CMVN MFCC-DTW',
-            '• Bilingual Pronunciation Score',
+            '• Ext. Pre-trained ASR Backbone:',
+            '  faster-whisper tiny (zero-shot es)',
+            '• +13-coeff CMVN MFCC-DTW',
         ],
         PURPLE_LIGHT, PURPLE, title_c=PURPLE,
     )
@@ -227,29 +227,28 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
     # Column 3
     box(
         41.5, 49.0, 18.0, 37.0,
-        '7 Supervised Models (MLR-03)',
+        'Supervised Multi-Task Engine',
         [
-            f"Winner: HistGBDT (dt=-1, dev={sup['dev_metrics']['hist_gbdt']['log_loss']:.4f})",
-            f"  • strict30 LL={sup['strict30_metrics']['hist_gbdt']['log_loss']:.4f}, ROC={sup['strict30_metrics']['hist_gbdt']['roc_auc_correct_positive']:.4f}",
-            f"  • Batch-100 = {sup['inference_latency_ms']['hist_gbdt']['batch100_median_ms']:.2f} ms (<50ms)",
-            f"  • Explainer: Extended HLR (half-life h)",
-            '• Also benchmarked: LR12 (v1),',
-            '  DAS3H-LR, DecisionTree,',
-            '  RandomForest, MLP Neural Net',
+            f"1. HistGBDT (dt=-1, dev={sup['dev_metrics']['hist_gbdt']['log_loss']:.4f})",
+            '2. 4-Model Ensemble Uncertainty',
+            '   (HGB + MLP + RF + HLR, 24.7ms)',
+            '3. Cognitive Load RT Regressor',
+            '   (HistGBDT-Reg, rho=0.411)',
+            '4. Cold-Start Ling. Diff Regressor',
+            '   (ElasticNet, 785 words, rho=0.36)',
         ],
         TEAL_LIGHT, TEAL, title_c=TEAL,
     )
     box(
         41.5, 16.0, 18.0, 29.5,
-        '7 Unsupervised Methods (MLR-05)',
+        'Unsupervised & DM Engine',
         [
-            f"Winner: K-Means k={uns['selected_k']} ({uns['snapshot_summary']['total_snapshots']:,} snps)",
-            f"  • Sil={uns['kmeans_k_selection'][str(uns['selected_k'])]['silhouette']:.3f}, seed_ARI={uns['kmeans_k_selection'][str(uns['selected_k'])]['seed_ari_mean_20']:.3f}",
-            '• Runtime Companion Models:',
-            '  - GMM (soft cluster posteriors)',
-            '  - PCA (2D cognitive coords)',
-            '  - Isolation Forest (5% outlier)',
-            '• Also: Ward, HDBSCAN, Spectral',
+            f"K-Means k={uns['selected_k']} (Sil={uns['kmeans_k_selection'][str(uns['selected_k'])]['silhouette']:.3f}, ARI=0.972)",
+            '• GMM soft posteriors + PCA 2D',
+            '• Isolation Forest (5% outlier)',
+            '• Apriori Co-Error Rules (566 rules,',
+            '  500 baskets, top Lift 3.67x)',
+            '• Benchmarked: Ward/HDBSCAN/Spec',
         ],
         BLUE_LIGHT, BLUE, title_c=BLUE,
     )
@@ -259,11 +258,11 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
         62.0, 53.0, 18.0, 33.0,
         'Adaptive Round & Utility Policy',
         [
-            '• Confidence-blended softmax:',
-            '  Cluster target vs Uniform',
-            '• Continuous utility U_new(0.70)',
-            '  & asymmetric U_rev(p, dt)',
-            '• Extended HLR urgency bonus',
+            '• Confidence-blended softmax split',
+            '• U_new(0.70) & U_rev(p, dt) + HLR',
+            '• Active Probe uncertainty bonus',
+            '• Cognitive Load hesitation boost',
+            '• Apriori co-error recommendation',
             '• +0.35 Visual Review Queue',
             '• UX: wrong<2 & last-1 guards',
         ],
@@ -836,11 +835,124 @@ def render_diagram_05(uns: dict, vision: dict, catalog: dict) -> tuple[Path, Pat
     return save_dual(fig, '05_ari_heatmap_and_visual_similarity_map')
 
 
+# ---------------------------------------------------------------------------
+# Diagram 6: Kademe 2 Multi-Task ML & Apriori Data Mining Showcase
+# ---------------------------------------------------------------------------
+
+def render_diagram_06(cog: dict, ling: dict, com: dict, apr: dict) -> tuple[Path, Path]:
+    fig, axes = plt.subplots(2, 2, figsize=(16.8, 10.6), constrained_layout=True)
+
+    # (a) Cognitive Load Response-Time Regression on DEV
+    ax = axes[0, 0]
+    order = cog['model_order']
+    lbls = ['Ridge', 'DecTree Reg', 'RandForest Reg', 'HistGBDT Reg']
+    x = np.arange(len(order))
+    rmses = [cog['dev_metrics'][m]['rmse_log'] for m in order]
+    sps = [cog['dev_metrics'][m]['spearman_r'] for m in order]
+    w = 0.36
+    b1 = ax.bar(x - w / 2, rmses, w, color=TEAL, alpha=0.9, label='DEV RMSE log(1+RT) (lower better)')
+    b2 = ax.bar(x + w / 2, sps, w, color=AMBER, alpha=0.88, label='DEV Spearman ρ vs Real RT (higher better)')
+    for b in b1:
+        h = b.get_height()
+        ax.text(b.get_x() + b.get_width() / 2, h + 0.012, f'{h:.3f}', ha='center', va='bottom', fontsize=8.0, color=TEAL, fontweight='bold')
+    for b in b2:
+        h = b.get_height()
+        ax.text(b.get_x() + b.get_width() / 2, h + 0.012, f'{h:.3f}', ha='center', va='bottom', fontsize=8.0, color='#92400E', fontweight='bold')
+    ax.set_xticks(x, lbls)
+    ax.set_ylim(0, 0.78)
+    ax.set_ylabel('Regression Metric Value')
+    ax.set_title(f"(a) Cognitive Load RT Regression on DEV ({cog['dev_valid_exercises']:,} Exercises)", fontweight='bold')
+    ax.grid(axis='y', color=GRID, linewidth=0.7)
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.legend(loc='upper right', fontsize=8.0)
+
+    # (b) Cold-Start Linguistic Difficulty 5-Fold CV + Top Feature Importances
+    ax = axes[0, 1]
+    l_order = ling['model_order']
+    l_lbls = ['Ridge', 'ElasticNet', 'RF Reg', 'GBDT Reg']
+    maes = [ling['cv5_metrics'][m]['mae'] for m in l_order]
+    lsps = [ling['cv5_metrics'][m]['spearman_r'] for m in l_order]
+    xl = np.arange(len(l_order))
+    b1 = ax.bar(xl - w / 2, maes, w, color=BLUE, alpha=0.9, label='5-Fold Word CV MAE (lower better)')
+    b2 = ax.bar(xl + w / 2, lsps, w, color=PURPLE, alpha=0.85, label='5-Fold Word CV Spearman ρ (higher better)')
+    for b in b1:
+        h = b.get_height()
+        ax.text(b.get_x() + b.get_width() / 2, h + 0.008, f'{h:.3f}', ha='center', va='bottom', fontsize=8.0, color=BLUE, fontweight='bold')
+    for b in b2:
+        h = b.get_height()
+        ax.text(b.get_x() + b.get_width() / 2, h + 0.008, f'{h:.3f}', ha='center', va='bottom', fontsize=8.0, color=PURPLE, fontweight='bold')
+    ax.set_xticks(xl, l_lbls)
+    ax.set_ylim(0, 0.46)
+    ax.set_ylabel('Score across 785 Unseen Words')
+    ax.set_title('(b) Cold-Start Spanish Linguistic Difficulty Regression (785 Words)', fontweight='bold')
+    ax.grid(axis='y', color=GRID, linewidth=0.7)
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.legend(loc='upper left', fontsize=8.0)
+
+    # (c) 4-Model Ensemble Epistemic Uncertainty Quintiles vs Empirical DEV Error Rate
+    ax = axes[1, 0]
+    qs = com['dev_uncertainty_quintiles']
+    q_x = np.arange(1, len(qs) + 1)
+    q_err = [q['observed_error_rate'] * 100.0 for q in qs]
+    q_std = [q['std_mean'] for q in qs]
+    bars = ax.bar(q_x, q_err, width=0.55, color=ROSE, alpha=0.85, label='Empirical DEV Error Rate (%)')
+    for xi, err_v, st_v in zip(q_x, q_err, q_std):
+        ax.text(xi, err_v + 1.1, f'{err_v:.1f}%\n(σ={st_v:.3f})', ha='center', va='bottom', fontsize=8.0, fontweight='bold', color=ROSE)
+    ax.set_xticks(q_x, [f'Q{i}\n(n={q["count"]})' for i, q in zip(q_x, qs)])
+    ax.set_ylim(0, 48.0)
+    ax.set_ylabel('Observed Learner Error Rate (%)')
+    ax.set_title(
+        f"(c) 4-Model Committee Disagreement vs. DEV Error Rate (ρ={com['spearman_std_vs_error']:.3f}, {com['batch100_committee_median_ms']:.1f}ms)",
+        fontweight='bold',
+    )
+    ax.grid(axis='y', color=GRID, linewidth=0.7)
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.legend(loc='upper left', fontsize=8.2)
+
+    # (d) Top Apriori Co-Error Association Rules (Confidence vs Lift)
+    ax = axes[1, 1]
+    rules = apr['rules'][:60]
+    confs = [r['confidence'] * 100.0 for r in rules]
+    lifts = [r['lift'] for r in rules]
+    cnts = [r['count'] * 6.5 for r in rules]
+    ax.scatter(confs, lifts, s=cnts, color=TEAL, alpha=0.58, edgecolors=CARD_BG, linewidths=0.8, label='Top 60 Directional Rules (size = count)')
+    top_to_label = rules[:7]
+    for idx_r, r in enumerate(top_to_label):
+        dy = 0.07 if idx_r % 2 == 0 else -0.11
+        ax.text(
+            r['confidence'] * 100.0 + 0.6,
+            r['lift'] + dy,
+            f"{r['antecedent']}→{r['consequent']} ({r['lift']:.2f}x)",
+            fontsize=7.6,
+            fontweight='bold',
+            color=INK,
+        )
+    ax.set_ylim(2.18, 3.92)
+    ax.set_xlabel('Rule Confidence (%)')
+    ax.set_ylabel('Association Lift')
+    ax.set_title(f"(d) Apriori Co-Error Association Rules ({apr['total_rules']} Strong Rules on 500 TRAIN Learners)", fontweight='bold')
+    ax.grid(True, color=GRID, linewidth=0.7)
+    ax.spines[['top', 'right']].set_visible(False)
+    ax.legend(loc='upper right', fontsize=8.0)
+
+    fig.suptitle(
+        'Kademe 2 Multi-Task Machine Learning & Data Mining: Cognitive Load, Cold-Start Linguistics, Active Ensemble, and Apriori Rules',
+        fontsize=13.0,
+        fontweight='bold',
+        color=INK,
+    )
+    return save_dual(fig, '06_kademe2_multitask_ml_and_apriori')
+
+
 def main():
     sup = json.loads((V2_MODELS_DIR / 'supervised_benchmark_v2.json').read_text(encoding='utf-8'))
     curves = json.loads((V2_MODELS_DIR / 'forgetting_curves_100words.json').read_text(encoding='utf-8'))
     uns = json.loads((V2_MODELS_DIR / 'unsupervised_benchmark_v2.json').read_text(encoding='utf-8'))
     audit = json.loads((V2_MODELS_DIR / 'training_audit_v2.json').read_text(encoding='utf-8'))
+    cog = json.loads((V2_MODELS_DIR / 'cognitive_load_benchmark_v2.json').read_text(encoding='utf-8'))
+    ling = json.loads((V2_MODELS_DIR / 'linguistic_difficulty_benchmark_v2.json').read_text(encoding='utf-8'))
+    com = json.loads((V2_MODELS_DIR / 'ensemble_committee_summary_v2.json').read_text(encoding='utf-8'))
+    apr = json.loads((V2_MODELS_DIR / 'apriori_co_error_rules_v2.json').read_text(encoding='utf-8'))
     uns_bundle = joblib.load(V2_MODELS_DIR / 'unsupervised_v2.joblib')
     vision = joblib.load(V2_MODELS_DIR / 'vision_embeddings_100.joblib')
     catalog = json.loads(CATALOG_PATH.read_text(encoding='utf-8'))
@@ -848,9 +960,9 @@ def main():
     specs = [
         {
             'id': '01_architecture',
-            'title': 'System Architecture & Requirements Flow',
-            'subtitle': 'End-to-end FR/NFR/MLR traceability from slam_es_en_500 to Variant B UI.',
-            'requirements_covered': ['FR-01..12', 'NFR-01..06', 'MLR-01..08'],
+            'title': 'System Architecture & Multi-Task ML Flow',
+            'subtitle': 'End-to-end FR/NFR/MLR traceability including Kademe 2 multi-task ML & external Whisper backbone separation.',
+            'requirements_covered': ['FR-01..12', 'NFR-01..06', 'MLR-01..12'],
             'paths': render_diagram_01(audit, sup, uns),
         },
         {
@@ -880,6 +992,13 @@ def main():
             'subtitle': '5x5 pairwise cluster agreement alongside 359-D HSV/HOG/RGB/Hu k-NN distractor graph.',
             'requirements_covered': ['FR-10', 'MLR-05', 'MLR-07', 'MLR-08'],
             'paths': render_diagram_05(uns, vision, catalog),
+        },
+        {
+            'id': '06_kademe2_multitask_ml',
+            'title': 'Kademe 2 Multi-Task ML & Apriori Co-Error Mining',
+            'subtitle': 'Cognitive Load RT Regression, Cold-Start Linguistics, 4-Model Ensemble Uncertainty, and Apriori Rules.',
+            'requirements_covered': ['MLR-09..12'],
+            'paths': render_diagram_06(cog, ling, com, apr),
         },
     ]
 

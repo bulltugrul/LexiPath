@@ -408,6 +408,10 @@ function renderPredictionBox(q) {
   const p = q.prediction;
   const tr = p.das3h_trace || {};
   const ut = p.utility || {};
+  const cog = p.cognitive_load || {};
+  const com = p.committee || {};
+  const coe = p.co_error_rule || null;
+  const ling = p.linguistic_prior || {};
   const prevLbl = p.prev_outcome === null || p.prev_outcome === undefined
     ? 'New to you'
     : (p.prev_outcome === 1 ? 'Previous attempt: Correct' : 'Previous attempt: Missed');
@@ -416,7 +420,7 @@ function renderPredictionBox(q) {
     <div class="prediction-card">
       <div class="prediction-heading">
         <div>
-          <span class="eyebrow">HistGBDT Recall Forecast + Extended HLR</span>
+          <span class="eyebrow">HistGBDT Recall Forecast + Extended HLR + Multi-Task ML</span>
           <p style="margin:0;font-size:13.5px;color:#315960">${esc(p.reason)}</p>
         </div>
         <strong>${pct(p.p_correct)}</strong>
@@ -425,25 +429,26 @@ function renderPredictionBox(q) {
       <div class="meta-chips">
         <span class="meta-chip">Interval Δt: ${esc(p.dt_label)}</span>
         <span class="meta-chip">Half-Life h: ${esc(p.half_life_label)}</span>
+        ${cog.expected_seconds !== undefined ? `<span class="meta-chip">Est. Think Time: ~${Number(cog.expected_seconds).toFixed(1)}s (${esc(cog.hesitation_risk)})</span>` : ''}
+        ${com.consensus_label ? `<span class="meta-chip">${esc(com.consensus_label)} (σ=${Number(com.epistemic_std || 0).toFixed(3)})</span>` : ''}
         <span class="meta-chip">${esc(prevLbl)}</span>
         <span class="meta-chip">Utility U=${Number(ut.total || 0).toFixed(3)}</span>
       </div>
+      ${coe ? `<div class="hint-banner" style="margin:10px 0 0"><strong>Apriori Co-Error Link:</strong> ${esc(coe.text)}</div>` : ''}
       <details class="prediction-details">
-        <summary>Inspect pre-answer causal DAS3H windows &amp; utility breakdown</summary>
+        <summary>Inspect 4-Model Committee, DAS3H windows &amp; Kademe 2 utility breakdown</summary>
         <div class="trace-cols">
           <dl>
-            <dt>Reference Difficulty</dt><dd>${pct(p.ref_difficulty)}</dd>
-            <dt>Learning Zone Score</dt><dd>${Number(ut.learning_zone || 0).toFixed(3)}</dd>
-            <dt>Repair Need (1 - p)</dt><dd>${Number(ut.repair_need || 0).toFixed(3)}</dd>
-            <dt>Forgetting Urgency</dt><dd>${Number(ut.urgency_bonus || 0).toFixed(3)}</dd>
-            <dt>Visual Queue Bonus</dt><dd>+${Number(ut.visual_bonus || 0).toFixed(2)}</dd>
+            <dt>Reference / Ling Prior</dt><dd>${pct(p.ref_difficulty)} / ${pct(ling.predicted_cold_start_acc)}</dd>
+            <dt>4-Model Committee (HGB/MLP/RF/HLR)</dt><dd>${pct(com.p_hist_gbdt)} · ${pct(com.p_mlp)} · ${pct(com.p_rf)} · ${pct(com.p_hlr)}</dd>
+            <dt>Learning Zone / Repair / Urgency</dt><dd>${Number(ut.learning_zone || 0).toFixed(2)} / ${Number(ut.repair_need || 0).toFixed(2)} / ${Number(ut.urgency_bonus || 0).toFixed(2)}</dd>
+            <dt>Visual / Hesit. / Unc. / Co-Err</dt><dd>+${Number(ut.visual_bonus || 0).toFixed(2)} / +${Number(ut.hesitation_bonus || 0).toFixed(2)} / +${Number(ut.uncertainty_bonus || 0).toFixed(2)} / +${Number(ut.co_error_bonus || 0).toFixed(2)}</dd>
           </dl>
           <dl>
             <dt>Window 1h (wins/att)</dt><dd>${(tr.w1h || [0, 0]).join('/')}</dd>
             <dt>Window 1d (wins/att)</dt><dd>${(tr.w1d || [0, 0]).join('/')}</dd>
             <dt>Window 7d (wins/att)</dt><dd>${(tr.w7d || [0, 0]).join('/')}</dd>
-            <dt>All-time Word</dt><dd>${(tr.wall || [0, 0]).join('/')}</dd>
-            <dt>Word + Mode</dt><dd>${(tr.wfall || [0, 0]).join('/')}</dd>
+            <dt>All-time / Mode</dt><dd>${(tr.wall || [0, 0]).join('/')} · ${(tr.wfall || [0, 0]).join('/')}</dd>
           </dl>
         </div>
       </details>
@@ -955,17 +960,37 @@ async function openHowItWorks() {
         <img src="${esc(d.svg_url)}" alt="${esc(d.title)}" loading="lazy">
       </div>`).join('');
 
+    const k2 = sys.kademe2_summary || {};
+    const prov = sys.model_provenance || {};
+    const cogDev = k2.cognitive_load?.dev_metrics || {};
+    const lingCv = k2.linguistic_difficulty?.cv5_metrics || {};
+    const comSum = k2.committee || {};
+    const apr = k2.apriori || {};
+
     screen.innerHTML = `
-      <p class="eyebrow">System Architecture &amp; Evidence</p>
-      <h1>How LexiPath v2 Works</h1>
+      <p class="eyebrow">System Architecture, Multi-Task ML &amp; Scientific Transparency</p>
+      <h1>How LexiPath Kademe 2 Works</h1>
       <p class="lead">
-        Trained strictly on real Duolingo SLAM Spanish learners (<code>slam_es_en_500</code>, <code>TRAIN + DEV</code> only; blind <code>TEST</code> locked until Ticket 14 verification).
+        Multi-task adaptive tutoring trained strictly on real Duolingo SLAM Spanish learners (<code>slam_es_en_500</code>).
       </p>
       <div class="how-metrics-grid">
-        <div class="metric-tile"><small>Winner Log-Loss (DEV)</small><strong>${hgbDev.log_loss.toFixed(4)}</strong><small>vs v1 LR12: ${lrDev.log_loss.toFixed(4)}</small></div>
-        <div class="metric-tile"><small>PR-AUC Minority Errors</small><strong>${hgbDev.pr_auc_error.toFixed(3)}</strong><small>ROC-AUC: ${hgbDev.roc_auc.toFixed(3)}</small></div>
-        <div class="metric-tile"><small>100-Word Batch Latency</small><strong>${hgbLat.toFixed(2)} ms</strong><small>NFR-02 limit: &lt; 50 ms</small></div>
-        <div class="metric-tile"><small>6D Unsupervised Groups</small><strong>k = ${sys.unsupervised_summary.selected_k}</strong><small>${sys.unsupervised_summary.snapshots} TRAIN snapshots · PCA 2D ${(sys.unsupervised_summary.pca_cum2d * 100).toFixed(1)}%</small></div>
+        <div class="metric-tile"><small>Winner Log-Loss (DEV)</small><strong>${hgbDev.log_loss.toFixed(4)}</strong><small>vs v1 LR12: ${lrDev.log_loss.toFixed(4)} · Batch-100: ${hgbLat.toFixed(2)} ms</small></div>
+        <div class="metric-tile"><small>Cognitive Load Regressor</small><strong>ρ = ${Number(cogDev.spearman_r || 0).toFixed(3)}</strong><small>${esc(k2.cognitive_load?.winner || 'hist_gbdt_reg')} · MAE ${Number(cogDev.mae_seconds || 0).toFixed(2)}s</small></div>
+        <div class="metric-tile"><small>4-Model Active Ensemble</small><strong>${Number(comSum.batch100_median_ms || 0).toFixed(1)} ms</strong><small>Uncertainty vs Err ρ = ${Number(comSum.spearman_std_vs_error || 0).toFixed(3)}</small></div>
+        <div class="metric-tile"><small>Apriori &amp; Cold-Start Reg</small><strong>${apr.total_rules || 0} rules</strong><small>Ling. Diff. MAE ${Number(lingCv.mae || 0).toFixed(3)} (ρ=${Number(lingCv.spearman_r || 0).toFixed(2)})</small></div>
+      </div>
+      <div class="panel" style="margin-top:16px">
+        <h2>Model Provenance: Trained From Scratch vs. External Pre-trained Perception</h2>
+        <div class="trace-cols" style="margin-top:8px">
+          <div>
+            <strong>Trained / Mined Directly on slam_es_en_500 &amp; Local Visuals:</strong>
+            <ul class="small-copy">${(prov.trained_from_scratch_on_slam_es_en_500 || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+          </div>
+          <div>
+            <strong>External Pre-trained Perception Backbone:</strong>
+            <ul class="small-copy">${(prov.external_pretrained_backbone || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+          </div>
+        </div>
       </div>
       <div class="diagram-gallery">${diagramHtml}</div>`;
   } catch (err) {

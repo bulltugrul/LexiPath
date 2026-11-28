@@ -46,17 +46,23 @@ def create_app(db_path=None):
         return jsonify({
             'status': 'ready',
             'local_only': True,
+            'kademe': 2,
             'language_pair': 'en_to_es',
             'models': [
                 'hist_gradient_boosting',
                 'extended_hlr',
+                'mlp',
+                'random_forest',
+                'hist_gbdt_cognitive_load_regressor',
+                'elastic_net_linguistic_difficulty',
+                'apriori_co_error_rules',
                 'kmeans_6d',
                 'gmm',
                 'pca',
                 'isolation_forest',
-                'faster_whisper_mfcc_dtw',
                 'cv_cosine_knn',
             ],
+            'external_perception_backbone': 'faster-whisper-tiny (zero-shot Spanish ASR) + MFCC-DTW',
             'modalities': list(ALL_MODALITIES),
             'words': len(engine.words),
             'topics': len(engine.topics),
@@ -224,14 +230,35 @@ def create_app(db_path=None):
     def system():
         sup_bench = json.loads((ROOT / 'outputs/v2_models/supervised_benchmark_v2.json').read_text(encoding='utf-8'))
         uns_bench = json.loads((ROOT / 'outputs/v2_models/unsupervised_benchmark_v2.json').read_text(encoding='utf-8'))
+        cog_bench = json.loads((ROOT / 'outputs/v2_models/cognitive_load_benchmark_v2.json').read_text(encoding='utf-8'))
+        ling_bench = json.loads((ROOT / 'outputs/v2_models/linguistic_difficulty_benchmark_v2.json').read_text(encoding='utf-8'))
+        apr_data = json.loads((ROOT / 'outputs/v2_models/apriori_co_error_rules_v2.json').read_text(encoding='utf-8'))
+        com_sum = json.loads((ROOT / 'outputs/v2_models/ensemble_committee_summary_v2.json').read_text(encoding='utf-8'))
         manifest = json.loads((ROOT / 'outputs/v2_diagrams/diagrams_manifest.json').read_text(encoding='utf-8'))
         audit = json.loads((ROOT / 'outputs/v2_models/training_audit_v2.json').read_text(encoding='utf-8'))
+        k2_audit = json.loads((ROOT / 'outputs/v2_models/kademe2_audit.json').read_text(encoding='utf-8'))
         return jsonify({
+            'kademe': 2,
             'model_version': MODEL_VERSION,
             'language_pair': 'en_to_es',
             'words': len(engine.words),
             'topics': len(engine.topics),
             'input_fields': ACTIVE_FEATURES,
+            'model_provenance': {
+                'trained_from_scratch_on_slam_es_en_500': [
+                    'HistGradientBoostingClassifier (recall P(correct | dt), monotonic dt=-1)',
+                    'Extended HLR (decay half-life h)',
+                    'MLP & Random Forest (active 4-model ensemble uncertainty committee)',
+                    'HistGradientBoostingRegressor (Cognitive Load / expected think time)',
+                    'ElasticNet Regressor (cold-start Spanish linguistic word difficulty)',
+                    'Apriori Co-Error Association Rules (566 directional rules)',
+                    'K-Means (k=3), GMM (full cov), PCA (6D), Isolation Forest (outliers)',
+                    '359-D HSV+HOG+RGB+Hu Visual Descriptors + Cosine k-NN',
+                ],
+                'external_pretrained_perception_backbone': [
+                    'faster-whisper tiny (zero-shot Spanish ASR) paired with our 13-coeff MFCC-DTW acoustic grader',
+                ],
+            },
             'supervised_summary': {
                 'model_order': sup_bench['model_order'],
                 'display_names': sup_bench['display_names'],
@@ -264,6 +291,27 @@ def create_app(db_path=None):
                 'selected_k': uns_bench['selected_k'],
                 'groups': [{'number': g['number'], 'title': g['title'], 'share': g['snapshot_share']} for g in uns_bench['groups']],
                 'pca_cum2d': uns_bench['methods']['pca']['cumulative_variance_2d'],
+            },
+            'kademe2_summary': {
+                'cognitive_load': {
+                    'winner': cog_bench['winner'],
+                    'dev_metrics': cog_bench['dev_metrics'][cog_bench['winner']],
+                },
+                'linguistic_difficulty': {
+                    'winner': ling_bench['winner'],
+                    'train_vocab_words': ling_bench['train_vocab_words'],
+                    'cv5_metrics': ling_bench['cv5_metrics'][ling_bench['winner']],
+                },
+                'apriori': {
+                    'total_rules': apr_data['total_rules'],
+                    'top_rules': apr_data['rules'][:6],
+                },
+                'committee': {
+                    'batch100_median_ms': com_sum['batch100_committee_median_ms'],
+                    'spearman_std_vs_error': com_sum['spearman_std_vs_error'],
+                    'dev_uncertainty_quintiles': com_sum['dev_uncertainty_quintiles'],
+                },
+                'gates': k2_audit['gates'],
             },
             'diagrams': [
                 {

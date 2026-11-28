@@ -29,8 +29,8 @@ class TestV2Diagrams(unittest.TestCase):
         self.assertFalse(manifest['test_opened'])
         self.assertFalse(audit['dataset']['test_opened'])
         self.assertTrue(audit['frozen_v1_unchanged'])
-        self.assertEqual(manifest['diagram_count'], 5)
-        self.assertEqual(len(manifest['diagrams']), 5)
+        self.assertEqual(manifest['diagram_count'], 6)
+        self.assertEqual(len(manifest['diagrams']), 6)
 
         for entry in manifest['diagrams']:
             svg_p = DIAGRAM_DIR / entry['svg_file']

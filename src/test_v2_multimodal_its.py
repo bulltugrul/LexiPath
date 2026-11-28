@@ -87,7 +87,7 @@ class TestAdaptivePolicyAndMultimodalITS(unittest.TestCase):
             self.assertEqual(set(health['modalities']), {TEXT, LISTEN, SPEAK, VISUAL})
 
             sys_info = client.get('/api/system').get_json()
-            self.assertEqual(len(sys_info['diagrams']), 5)
+            self.assertEqual(len(sys_info['diagrams']), 6)
             first_svg = sys_info['diagrams'][0]['svg_url']
             self.assertEqual(client.get(first_svg).status_code, 200)
 

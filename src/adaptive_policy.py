@@ -240,17 +240,26 @@ def compute_word_utility(
     dt_days: float | None,
     half_life_days: float | None = None,
     in_visual_queue: bool = False,
+    hesitation_score: float = 0.0,
+    uncertainty_bonus: float = 0.0,
+    co_error_bonus: float = 0.0,
 ) -> dict:
-    """Compute Learning Zone utility U_new(p*=0.70) or asymmetric U_rev(p, dt) + urgency."""
+    """Compute Learning Zone utility U_new(p*=0.70) or asymmetric U_rev(p, dt) + Kademe 2 multi-task signals."""
     p = max(1e-6, min(1.0 - 1e-6, float(p_correct)))
+    unc_b = max(0.0, float(uncertainty_bonus))
+    coe_b = max(0.0, float(co_error_bonus))
     if category == 'new':
         lz = math.exp(-((p - 0.70) ** 2) / (2.0 * (0.20 ** 2)))
+        total_new = lz + 0.5 * unc_b + 0.5 * coe_b
         return {
-            'total': float(lz),
+            'total': float(total_new),
             'learning_zone': float(lz),
             'repair_need': 0.0,
             'urgency_bonus': 0.0,
             'visual_bonus': 0.0,
+            'hesitation_bonus': 0.0,
+            'uncertainty_bonus': float(0.5 * unc_b),
+            'co_error_bonus': float(0.5 * coe_b),
         }
 
     sigma = 0.14 if p > 0.70 else 0.45
@@ -266,13 +275,17 @@ def compute_word_utility(
         urgency = dt_urg
 
     visual_bonus = 0.35 if in_visual_queue else 0.0
-    total = 0.55 * lz + 0.25 * repair + 0.20 * urgency + visual_bonus
+    hesitation_bonus = 0.10 * max(0.0, min(1.0, float(hesitation_score)))
+    total = 0.55 * lz + 0.25 * repair + 0.20 * urgency + visual_bonus + hesitation_bonus + unc_b + coe_b
     return {
         'total': float(total),
         'learning_zone': float(lz),
         'repair_need': float(repair),
         'urgency_bonus': float(urgency),
         'visual_bonus': float(visual_bonus),
+        'hesitation_bonus': float(hesitation_bonus),
+        'uncertainty_bonus': float(unc_b),
+        'co_error_bonus': float(coe_b),
     }
 
 

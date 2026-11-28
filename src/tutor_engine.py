@@ -13,6 +13,7 @@ import time
 import uuid
 
 import joblib
+import numpy as np
 import pandas as pd
 
 from adaptive_policy import (
@@ -37,6 +38,15 @@ from experimental_features import (
 from features import FEATURES
 from experimental_features import FORMAT_FEATURES, RECENT_FEATURES
 from learning_evidence import attempt_summary, pattern_guidance
+from kademe2_models import (
+    COG_FEATURES,
+    cognitive_feature_row,
+    get_co_error_recommendations,
+    predict_cognitive_load,
+    predict_cold_start_word_difficulty,
+    predict_committee,
+    summarize_committee_item,
+)
 from profiles import PROFILE_FEATURES, ProfileHistory, observe_for_profile, profile_snapshot
 from profiles_v2 import (
     PROFILE_DIMS,
@@ -141,6 +151,15 @@ class TutorEngine:
         self.hard_words = set(sup_bundle['hard_words'])
         self.unsupervised_bundle = joblib.load(ROOT / 'outputs/v2_models/unsupervised_v2.joblib')
         self.vision_bundle = joblib.load(ROOT / 'outputs/v2_models/vision_embeddings_100.joblib')
+        self.cognitive_bundle = joblib.load(ROOT / 'outputs/v2_models/cognitive_load_v2.joblib')
+        self.linguistic_bundle = joblib.load(ROOT / 'outputs/v2_models/linguistic_difficulty_v2.joblib')
+        self.committee_bundle = joblib.load(ROOT / 'outputs/v2_models/ensemble_committee_v2.joblib')
+        self.apriori_rules = json.loads((ROOT / 'outputs/v2_models/apriori_co_error_rules_v2.json').read_text(encoding='utf-8'))
+        self._sup_pair = {'model': self.hist_gbdt, 'hlr_model': self.hlr_model}
+        self._ling_cache = {
+            wid: predict_cold_start_word_difficulty(w['target_word'], self.linguistic_bundle, w.get('english', ''))
+            for wid, w in self._v2_words.items()
+        }
         self._speech_scorer: SpeechScorer | None = None
 
         # Frozen v1 Pilot-isolation artifacts (read-only)
@@ -275,26 +294,60 @@ class TutorEngine:
         word_keys = [w['id'] for w in words]
         rows = [temporal_features_before_answer(history, wk, mode, query_day) for wk in word_keys]
         df = pd.DataFrame(rows)
-        wa, wfa, lc = self.difficulty_lookup.transform(df['target_word'].tolist(), df['format'].tolist())
+        wa, wfa, lc = self.difficulty_lookup.transform(word_keys, [r['format'] for r in rows])
+
+        # Kademe 2 cold-start linguistic fallback for unseen words
+        ling_priors = {}
+        word_stats = self.difficulty_lookup.word_stats
+        for idx, (w_obj, wk) in enumerate(zip(words, word_keys)):
+            ling = self._ling_cache.get(wk)
+            if ling is None:
+                ling = predict_cold_start_word_difficulty(
+                    w_obj['target_word'],
+                    self.linguistic_bundle,
+                    english_meaning=w_obj.get('english', ''),
+                )
+            ling_priors[wk] = ling
+            if wk not in word_stats:
+                wa[idx] = ling['predicted_cold_start_acc']
+                wfa[idx] = ling['predicted_cold_start_acc']
+
         df['oof_word_acc_smoothed'] = wa
         df['oof_wf_acc_smoothed'] = wfa
         df['log1p_oof_word_count'] = lc
 
-        probs_hgb = self.hist_gbdt.predict_proba(prep_hgb_frame(df))[:, 1]
-        _, half_lives, p0_hlr = self.hlr_model.predict_components(df)
+        committee_res = predict_committee(df, self._sup_pair, self.committee_bundle)
+        probs_hgb = committee_res['p_hist_gbdt']
+        half_lives = committee_res['half_lives']
+        p0_hlr = committee_res['p0_hlr']
+
+        X_cog = np.asarray(
+            [
+                [
+                    cognitive_feature_row(rows[idx], float(wa[idx]), float(wfa[idx]), w_obj['target_word'])[col]
+                    for col in COG_FEATURES
+                ]
+                for idx, w_obj in enumerate(words)
+            ],
+            dtype=np.float64,
+        )
+        cog_preds = predict_cognitive_load(X_cog, self.cognitive_bundle)
 
         out = {}
         for idx, wk in enumerate(word_keys):
             trace = das3h_trace_snapshot(history, wk, mode, query_day)
+            raw_r = rows[idx]
             row_features = {}
             for col in HGB_ALL_COLS:
-                val = df.iloc[idx][col]
-                if pd.isna(val):
-                    row_features[col] = None
-                elif hasattr(val, 'item'):
-                    row_features[col] = val.item()
+                if col == 'oof_word_acc_smoothed':
+                    row_features[col] = float(wa[idx])
+                elif col == 'oof_wf_acc_smoothed':
+                    row_features[col] = float(wfa[idx])
+                elif col == 'log1p_oof_word_count':
+                    row_features[col] = float(lc[idx])
                 else:
-                    row_features[col] = val
+                    val = raw_r[col]
+                    row_features[col] = None if (isinstance(val, float) and val != val) else val
             out[wk] = {
                 'p_correct': float(probs_hgb[idx]),
                 'half_life_days': float(half_lives[idx]),
@@ -306,6 +359,15 @@ class TutorEngine:
                 'dt_label': format_dt_label(trace['dt_days']),
                 'prev_outcome': trace['prev_outcome'],
                 'das3h_trace': trace,
+                'cognitive_load': cog_preds[idx],
+                'committee': summarize_committee_item(
+                    committee_res['p_hist_gbdt'][idx],
+                    committee_res['p_mlp'][idx],
+                    committee_res['p_rf'][idx],
+                    committee_res['p_hlr'][idx],
+                    committee_res['epistemic_std'][idx],
+                ),
+                'linguistic_prior': ling_priors[wk],
                 'features': row_features,
                 'history': self.history_snapshot(history, wk, mode),
             }
@@ -458,38 +520,49 @@ class TutorEngine:
         # Update actual slot category if fallback switched new <-> review
         slot['category'] = category
 
+        missed_ids = {a['word_id'] for a in state['attempts'] if int(a['correct']) == 0}
+        co_recs = get_co_error_recommendations(missed_ids, self.apriori_rules, {w['id'] for w in pool})
+
         ranked = []
         for w in pool:
             sc = scores[w['id']]
             in_vq = w['id'] in visual_queue
+            co_rule = co_recs.get(w['id'])
             util = compute_word_utility(
                 p_correct=sc['p_correct'],
                 category=category,
                 dt_days=sc['dt_days'],
                 half_life_days=sc['half_life_days'],
                 in_visual_queue=in_vq,
+                hesitation_score=sc['cognitive_load']['hesitation_score'],
+                uncertainty_bonus=sc['committee']['uncertainty_bonus'],
+                co_error_bonus=(co_rule['boost'] if co_rule else 0.0),
             )
-            ranked.append((util['total'], w['id'], w, sc, util, in_vq))
+            ranked.append((util['total'], w['id'], w, sc, util, in_vq, co_rule))
 
         # Maximize utility, breaking ties deterministically on word_id
         ranked.sort(key=lambda item: (-round(item[0], 10), item[1]))
-        _, _, word, sc, util, in_vq = ranked[0]
+        _, _, word, sc, util, in_vq, co_rule = ranked[0]
 
         if category == 'review':
             reason = (
                 f"Selected for review targeting the Learning Zone (p={sc['p_correct']*100:.0f}%, "
-                f"half-life {sc['half_life_label']}, {sc['dt_label'].lower()})."
+                f"half-life {sc['half_life_label']}, est. think time {sc['cognitive_load']['expected_seconds']}s, "
+                f"{sc['dt_label'].lower()})."
             )
         else:
             reason = (
-                f"Selected new Spanish word near optimal difficulty (predicted recall p={sc['p_correct']*100:.0f}%)."
+                f"Selected new Spanish word near optimal difficulty (p={sc['p_correct']*100:.0f}%, "
+                f"{sc['committee']['consensus_label'].lower()})."
             )
         if fallback:
             reason = f'Planned "{requested}" pool depleted; switched cleanly to "{category}". ' + reason
         if in_vq:
             reason = 'Prioritized (+0.35 bonus) from your Visual Review Queue. ' + reason
+        if co_rule:
+            reason += f" Apriori co-error link: {co_rule['text']}"
 
-        return word, mode, sc, util, reason
+        return word, mode, sc, util, reason, co_rule
 
     def prepare_question(self, state: dict) -> None:
         state.pop('visual_task', None)
@@ -504,13 +577,14 @@ class TutorEngine:
             mode = item['format']
             category = 'diagnostic'
             sc = self.score(state, [word], mode)[word['id']]
-            util = {'total': 0.0, 'learning_zone': 0.0, 'repair_need': 0.0, 'urgency_bonus': 0.0, 'visual_bonus': 0.0}
+            util = {'total': 0.0, 'learning_zone': 0.0, 'repair_need': 0.0, 'urgency_bonus': 0.0, 'visual_bonus': 0.0, 'hesitation_bonus': 0.0, 'uncertainty_bonus': 0.0, 'co_error_bonus': 0.0}
+            co_rule = None
             reason = 'Fixed 12-question baseline across your selected topics (model probabilities hidden during diagnostic).'
         else:
             plan = session['round_plan']
             self._sync_plan_slot_states(state)
             slot = plan['slots'][position]
-            word, mode, sc, util, reason = self._select_practice_candidate(state, session, slot)
+            word, mode, sc, util, reason, co_rule = self._select_practice_candidate(state, session, slot)
             category = slot['category']
 
         pending = {
@@ -527,6 +601,10 @@ class TutorEngine:
             'prev_outcome': sc['prev_outcome'],
             'ref_difficulty': sc['ref_difficulty'],
             'das3h_trace': sc['das3h_trace'],
+            'cognitive_load': sc['cognitive_load'],
+            'committee': sc['committee'],
+            'co_error_rule': co_rule,
+            'linguistic_prior': sc['linguistic_prior'],
             'utility': util,
             'features_before': sc['features'],
             'started_at': time.time(),
@@ -606,6 +684,9 @@ class TutorEngine:
                 sc['dt_days'],
                 sc['half_life_days'],
                 in_visual_queue=in_vq,
+                hesitation_score=sc['cognitive_load']['hesitation_score'],
+                uncertainty_bonus=sc['committee']['uncertainty_bonus'],
+                co_error_bonus=(pending['co_error_rule']['boost'] if pending.get('co_error_rule') else 0.0),
             )
             pending.update({
                 'p_correct_before': sc['p_correct'],
@@ -616,6 +697,9 @@ class TutorEngine:
                 'prev_outcome': sc['prev_outcome'],
                 'ref_difficulty': sc['ref_difficulty'],
                 'das3h_trace': sc['das3h_trace'],
+                'cognitive_load': sc['cognitive_load'],
+                'committee': sc['committee'],
+                'linguistic_prior': sc['linguistic_prior'],
                 'utility': util,
                 'features_before': sc['features'],
                 'history_before': sc['history'],
@@ -971,6 +1055,10 @@ class TutorEngine:
                         'ref_difficulty': q.get('ref_difficulty'),
                         'utility': copy.deepcopy(q.get('utility')),
                         'das3h_trace': copy.deepcopy(q.get('das3h_trace')),
+                        'cognitive_load': copy.deepcopy(q.get('cognitive_load')),
+                        'committee': copy.deepcopy(q.get('committee')),
+                        'co_error_rule': copy.deepcopy(q.get('co_error_rule')),
+                        'linguistic_prior': copy.deepcopy(q.get('linguistic_prior')),
                         'history': copy.deepcopy(q['history_before']),
                         'reason': q['reason'],
                     }
