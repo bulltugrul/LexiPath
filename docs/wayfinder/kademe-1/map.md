@@ -33,12 +33,11 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 - [Train and benchmark 7 supervised models and 7 unsupervised methods on slam_es_en_500](issues/11-train-7-supervised-and-7-unsupervised.md): Trained & benchmarked 7 supervised (`hist_gbdt` winner: `strict30 log_loss=0.36439`, `DEV log_loss=0.40259`, `5.83 ms` batch-100, `0` Δt monotonicity violations) and 7 unsupervised methods on `1,901` `TRAIN` snapshots (`K-Means k=3`, `seed_ARI=0.9721`, `boot_ARI=0.7896`), keeping `test_opened=false` and frozen v1 SHA-256 unchanged (`7/7` tests passing).
 - [Generate high-resolution SVG and PNG architecture, requirements, and ML comparison diagrams](issues/12-generate-v2-architecture-and-ml-diagrams.md): Rendered and visually verified all 5 SVG+220DPI PNG diagrams + `diagrams_manifest.json` (`1/1` test passing, `MLR-08` verified).
 - [Implement 4-modality EN->ES Adaptive ITS engine, Variant B English UI, demo time-warp, and tests](issues/13-implement-multimodal-its-engine-and-ui.md): Integrated `adaptive_policy.py`, 4-modality `TutorEngine` v2, Whisper/DTW & CV Flask routes, Variant B English SPA, isolated Time Simulation, and Pilot isolation (`71/71` repository tests passing, `src/pilot.py` untouched).
+- [Run single-shot blind TEST verification on slam_es_en_500 and finalize Kademe 1 report](issues/14-blind-test-verification-and-final-report.md): Evaluated all 7 frozen supervised models (`hist_gbdt` `Log-Loss=0.40597` vs `v1_lr12` `0.41919`, 95% CI `[0.01138, 0.01514]`) and 6D unsupervised stability (`DEV/TEST` retention `81%/83%`) once on blind `TEST` without retraining; published `docs/kademe_1_final_report.md` (`73/73` repository tests passing).
 
 ## Execution roadmap
 
-Remaining open multimodal `EN -> ES` execution sequence:
-
-- [Run single-shot blind TEST verification on slam_es_en_500 and finalize Kademe 1 report](issues/14-blind-test-verification-and-final-report.md) (`task`)
+All Kademe 1 (`EN -> ES` multimodal) tickets resolved (`01`–`14`). Ready for Kademe 2 planning.
 
 ## Out of scope
 
