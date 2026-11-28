@@ -4,16 +4,16 @@ Label: wayfinder:map
 
 ## Destination
 
-Freeze the delivered Midterm state locally under git tag `v1-midterm` and build **LexiPath v2 (Kademe 1)** centered on the 48-word main application (`tutor_engine.py`): a temporal forgetting supervised model selected from a controlled bake-off (`DAS3H-LR` vs. extended `HLR` vs. monotonic `HistGradientBoosting`) prioritized on cold-start `GroupKFold` (first 30 targets) and temporal `DEV`, a 6-dimensional shrinkage + `profile_confidence` multi-snapshot K-Means profile, a cluster-driven dynamic round-composition and continuous `P(correct | Δt)` word-selection policy replacing rigid `if/else` rules, updated explainable UI, and single-shot `TEST` verification.
+Freeze the delivered Midterm state locally under git tag `v1-midterm` and build **LexiPath v2 (Kademe 1)** as a complete, zero-contradiction **English-to-Spanish (`EN -> ES`)** multimodal Intelligent Tutoring System (`100` everyday Spanish target words across `6` topics, full English Variant B UI) grounded in `500` real learners from Duolingo SLAM (`slam_es_en_500`): formal numbered requirements (`FR/NFR/MLR`) with traceability matrix, a **7-algorithm supervised** bake-off (`LR12`, `DAS3H-LR`, `Extended HLR`, `DecisionTree`, `RandomForest`, `MLP`, monotonic `HistGradientBoosting`) evaluated on cold-start `GroupKFold` and imbalance-aware metrics, a **7-method unsupervised** pipeline (`K-Means`, `GMM`, `Agglomerative Ward`, `HDBSCAN/DBSCAN`, `Spectral`, `PCA`, `Isolation Forest`) over 6D shrinkage behavioral profiles, offline `faster-whisper` + `MFCC-DTW` speaking/pronunciation grading, CV visual-embedding hard-negative distractors, micro-teaching `Introduction Card`s, isolated `Time Simulation` demo mode, 5 architecture/ML diagrams, and single-shot blind `TEST` verification.
 
 ## Notes
 
 - **Domain & Glossary**: Single-context domain model in [`GLOSSARY.md`](../../../GLOSSARY.md). Update inline when domain terms sharpen; record ADRs in `docs/adr/` only when hard-to-reverse + surprising + genuine trade-off.
-- **Execution override**: Unlike plan-only Wayfinder maps, this effort carries execution into the map once design decisions settle — ending in working v2 models, engine, UI, passing tests, and final `TEST` report on local branch `kademe-1`.
+- **Execution override**: This map carries full implementation through working multimodal models, engine, English Variant B UI, automated tests, diagrams, and blind `TEST` report on local branch `kademe-1`.
 - **Standing constraints**:
   - **No `git push`** until explicitly requested by the user.
-  - Keep `output/submission/LexiPath_Midterm.zip`, `output/pdf/*.pdf`, `src/pilot.py`, and frozen v1 `.joblib` models untouched.
-  - Keep `data/prepared/slam200/test_exercises.jsonl` strictly unopened until the final single-shot verification step after the v2 winner is locked.
+  - Keep `output/submission/LexiPath_Midterm.zip`, frozen v1 `output/pdf/*.pdf` midterm deliverables, `src/pilot.py`, and frozen v1 `.joblib` models untouched (remove `/pilot` navigation link from the main v2 UI header while keeping `/pilot` route and tests isolated).
+  - Keep `data/prepared/slam200/test_exercises.jsonl` and `data/prepared/slam_es_en_500/test_exercises.jsonl` strictly unopened until Ticket 14 single-shot blind verification.
 - **Tracker conventions**: Local markdown tracker under `docs/wayfinder/kademe-1/issues/NN-<slug>.md` with `Type:` (`research`/`prototype`/`grilling`/`task`), `Status:` (`open`/`claimed`/`resolved`), `Blocked by:`, `## Question`, and `## Answer` on resolution. Always refer to tickets by title (wrapped as a link), never bare numbers.
 - **Skills to consult**: `wayfinder`, `grilling`, `domain-modeling`, `research`, `prototype`.
 
@@ -29,18 +29,21 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 - [Specify LexiPath v2 explainable UI for Δt context, 6D profile, and adaptive policy rationale](issues/07-explainable-ui-v2-design.md): Selected Variant B (Radar Analitik; 3-variant prototype archived on local branch `prototype/ui-v2`): in-card Learning Zone SVG gauge + Δt + 2-col DAS3H trace + 6-slot sidebar tracker, and 2-col summary with 6-axis SVG radar + Profile Confidence ring alongside Adaptive Policy ratio bars & plain-Turkish rationale.
 - [Lock v2 model artifact layout, Variant B API schema, and legacy SQLite migration](issues/08-artifact-contract-and-migration.md): Locked `outputs/v2_models/` bundle (`supervised_v2.joblib`, `kmeans_6d_v2.joblib`, `training_audit_v2.json`), `histgbdt-das3h-v2` / `kmeans6d-v2` IDs, zero-edit Pilot isolation bridge in `TutorEngine.progress()`, Variant B payload/health JSON schema, and lossless v1 SQLite `upgrade_state()` migration.
 
-## Not yet specified
+## Execution roadmap
 
-All design decisions (`01`–`08`) are settled. Remaining Kademe 1 execution work:
+All design and contract decisions are settled (`01`–`08`). Expanded multimodal `EN -> ES` execution sequence:
 
-- [Train and audit production v2 HistGradientBoosting and 6D K-Means artifacts](issues/09-train-v2-production-models.md) (`task`)
-- [Implement v2 adaptive TutorEngine, SQLite migration, Variant B UI, and tests](issues/10-implement-v2-engine-and-ui.md) (`task`)
-- [Run single-shot blind TEST verification and final v1 vs v2 comparison report](issues/11-blind-test-verification.md) (`task`)
+- [Write formal requirements, acquire Duolingo SLAM es_en (500 learners), and build 100-word catalog](issues/09-requirements-and-es-en-dataset.md) (`task`)
+- [Build 100-word Spanish audio, illustrations, CV visual embeddings, and offline speech scoring](issues/10-multimodal-assets-audio-vision.md) (`task`)
+- [Train and benchmark 7 supervised models and 7 unsupervised methods on slam_es_en_500](issues/11-train-7-supervised-and-7-unsupervised.md) (`task`)
+- [Generate high-resolution SVG and PNG architecture, requirements, and ML comparison diagrams](issues/12-generate-v2-architecture-and-ml-diagrams.md) (`task`)
+- [Implement 4-modality EN->ES Adaptive ITS engine, Variant B English UI, demo time-warp, and tests](issues/13-implement-multimodal-its-engine-and-ui.md) (`task`)
+- [Run single-shot blind TEST verification on slam_es_en_500 and finalize Kademe 1 report](issues/14-blind-test-verification-and-final-report.md) (`task`)
 
 ## Out of scope
 
 - Deep learning / sequential knowledge tracing (`GRU`, `LSTM`, `Transformer`, `PLKT`, `PyTorch`) — belongs to Kademe 2.
-- Speech recognition / pronunciation scoring (`Whisper`, `Wav2Vec2`) and embedding-based free-text grading — belongs to Kademe 3.
-- Rewriting or migrating the 4-word `/pilot` application (`src/pilot.py`) to v2 models.
-- Acquiring new external datasets or expanding beyond `data/prepared/slam200` and the existing 48-word catalog.
+- Custom user photo-upload object recognition and open-ended sentence/conversational grammar grading — belongs to future extensions beyond this 100-word ITS.
+- Rewriting or migrating the 4-word `/pilot` module (`src/pilot.py`) or modifying frozen Midterm PDFs / ZIP archive.
+- Synthesizing fake learner interaction histories as model training/benchmark data (all supervised and unsupervised ML benchmarks train and evaluate strictly on real Duolingo SLAM traces).
 - Pushing commits, tags, or branches to GitHub (held locally per user instruction).

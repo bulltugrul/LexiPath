@@ -1,13 +1,13 @@
 # LexiPath
 
-An adaptive English vocabulary tutoring system for Turkish-speaking beginners that models memory decay and learner performance patterns to personalize practice.
+An adaptive Spanish vocabulary tutoring system for English-speaking beginners that models memory decay, multimodal recall, and learner behavioral patterns to personalize practice.
 
 ## Language
 
 ### Learning & Practice
 
 **Target Word**:
-A single English vocabulary item paired with its Turkish meaning, topic, and audio recording that a learner practices.
+A single Spanish vocabulary item paired with its English meaning, topic, audio recording, and illustration that a learner practices.
 _Avoid_: Item, token, card
 
 **Topic**:
@@ -15,8 +15,24 @@ A thematic category of target words used to filter practice according to learner
 _Avoid_: Subject, tag, domain
 
 **Practice Format**:
-The modality in which a learner produces a target word, either translating from a Turkish text cue or transcribing from an English audio recording.
+The modality in which a learner practices a target word: translating from an English text cue, transcribing from a Spanish audio recording, speaking the Spanish word aloud, or recalling and matching from a visual illustration.
 _Avoid_: Mode, channel, skill
+
+**Introduction Card**:
+A brief first-encounter teaching card presenting a new target word's illustration, pronunciation audio, English meaning, and example sentence before unassisted testing.
+_Avoid_: Tutorial popup, flashcard hint, answer key
+
+**Pronunciation Score**:
+A combined speech-recognition and acoustic similarity measure grading a spoken attempt against reference pronunciation.
+_Avoid_: Voice accuracy, audio pass, fluency grade
+
+**Visual Distractor**:
+An incorrect candidate illustration selected by visual similarity to calibrate discrimination difficulty.
+_Avoid_: Wrong picture, decoy, random image
+
+**Time Simulation**:
+An isolated demonstration mode that advances simulated elapsed time to preview memory decay without modifying real learner records.
+_Avoid_: Fake time, time hack, clock spoof
 
 **Diagnostic Session**:
 The fixed twelve-question initial assessment covering all topics equally to establish a learner's starting history.
