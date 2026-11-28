@@ -28,12 +28,12 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 - [Design cluster-driven round composition and continuous P(correct | Δt) word-selection policy](issues/06-adaptive-policy-design.md): Locked confidence-weighted centroid+profile blend for dynamic softmax text/listen (β=6) and TRAIN-prior-centered review/new (β=12, clamped 1..5) round slots, symmetric Learning Zone U_new (p*=0.70) and asymmetric U_rev (σ=0.14/0.45 + repair need + log1p(Δt)/log1p(14) urgency), evenly interleaved start-of-round slots with live per-question scoring, last-1 UX + wrong<2 guards, pool-exhaustion fallback, and +0.35 visual_review_queue bonus.
 - [Specify LexiPath v2 explainable UI for Δt context, 6D profile, and adaptive policy rationale](issues/07-explainable-ui-v2-design.md): Selected Variant B (Radar Analitik; 3-variant prototype archived on local branch `prototype/ui-v2`): in-card Learning Zone SVG gauge + Δt + 2-col DAS3H trace + 6-slot sidebar tracker, and 2-col summary with 6-axis SVG radar + Profile Confidence ring alongside Adaptive Policy ratio bars & plain-Turkish rationale.
 - [Lock v2 model artifact layout, Variant B API schema, and legacy SQLite migration](issues/08-artifact-contract-and-migration.md): Locked `outputs/v2_models/` bundle (`supervised_v2.joblib`, `kmeans_6d_v2.joblib`, `training_audit_v2.json`), `histgbdt-das3h-v2` / `kmeans6d-v2` IDs, zero-edit Pilot isolation bridge in `TutorEngine.progress()`, Variant B payload/health JSON schema, and lossless v1 SQLite `upgrade_state()` migration.
+- [Write formal requirements, acquire Duolingo SLAM es_en (500 learners), and build 100-word catalog](issues/09-requirements-and-es-en-dataset.md): Authored `docs/requirements_v2.md` (`12` FR + `6` NFR + `8` MLR + RTM), verified `data_es_en.tar.gz` (`MD5 3c0bc0019ef772050482c570e0626447`), built `slam_es_en_500` (`500` learners: `273,308` TRAIN / `42,711` DEV / `43,130` sealed TEST), and curated `100`-word `6`-topic `catalog_es_en_100.json` (`100/100` TRAIN verified, `min=16`, `med=231`).
 
 ## Execution roadmap
 
-All design and contract decisions are settled (`01`–`08`). Expanded multimodal `EN -> ES` execution sequence:
+Remaining open multimodal `EN -> ES` execution sequence:
 
-- [Write formal requirements, acquire Duolingo SLAM es_en (500 learners), and build 100-word catalog](issues/09-requirements-and-es-en-dataset.md) (`task`)
 - [Build 100-word Spanish audio, illustrations, CV visual embeddings, and offline speech scoring](issues/10-multimodal-assets-audio-vision.md) (`task`)
 - [Train and benchmark 7 supervised models and 7 unsupervised methods on slam_es_en_500](issues/11-train-7-supervised-and-7-unsupervised.md) (`task`)
 - [Generate high-resolution SVG and PNG architecture, requirements, and ML comparison diagrams](issues/12-generate-v2-architecture-and-ml-diagrams.md) (`task`)

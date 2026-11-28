@@ -13,6 +13,8 @@ data/demo/
 
 # Ham veri arşivi ve geçici çalışma klasörleri
 data/raw/
+!data/raw/slam/download_verification*.json
+data/prepared/slam_es_en_500/*.jsonl
 tmp/
 archive/
 

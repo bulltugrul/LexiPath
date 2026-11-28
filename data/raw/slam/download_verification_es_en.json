@@ -1,0 +1,12 @@
+{
+  "file": "data_es_en.tar.gz",
+  "dataset_doi": "https://doi.org/10.7910/DVN/8SWHNO",
+  "data_file_id": 3357630,
+  "download_source": "https://raw.githubusercontent.com/xinhez/11785-project/master/data/data_es_en.tar.gz",
+  "bytes": 35067817,
+  "official_bytes": 35067817,
+  "md5": "3c0bc0019ef772050482c570e0626447",
+  "official_md5": "3c0bc0019ef772050482c570e0626447",
+  "md5MatchesOfficial": true,
+  "downloadComplete": true
+}
