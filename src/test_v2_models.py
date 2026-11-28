@@ -1,0 +1,192 @@
+"""Unit and artifact verification tests for Ticket 11 (temporal features, 6D profile, v2 models)."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import time
+import unittest
+
+import joblib
+import numpy as np
+import pandas as pd
+
+from profiles_v2 import (
+    PRIOR_WEIGHTS,
+    PROFILE_DIMS,
+    ProfileHistoryV2,
+    compute_profile_v2,
+    observe_profile_attempt,
+    observe_profile_exercise,
+    score_unsupervised_profile,
+)
+from temporal_features import (
+    DEFAULT_DATASET_DIR,
+    ExtendedHLR,
+    H_MAX,
+    H_MIN,
+    ReferenceDifficultyLookup,
+    TemporalHistory,
+    das3h_trace_snapshot,
+    observe_temporal_exercise,
+    prep_hgb_frame,
+    read_slam_exercises,
+    temporal_features_before_answer,
+    verify_extended_hlr_grad,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+V2_DIR = ROOT / 'outputs/v2_models'
+
+
+class TestTemporalAndSupervisedV2(unittest.TestCase):
+    def test_blind_test_guard(self):
+        with self.assertRaises(PermissionError):
+            next(read_slam_exercises('test', dataset_dir=DEFAULT_DATASET_DIR))
+
+    def test_causality_and_das3h_windows(self):
+        hist = TemporalHistory()
+        r0 = temporal_features_before_answer(hist, 'gato', 'reverse_translate', 1.0)
+        self.assertEqual(r0['is_unseen_word'], 1)
+        self.assertTrue(math.isnan(r0['dt_word_days']))
+        self.assertEqual(r0['is_first_exercise'], 1)
+        self.assertEqual(r0['das3h_w_att_all'], 0.0)
+
+        # Observe two encounters at day=1.0 and day=1.02 (~29m apart)
+        observe_temporal_exercise(
+            {'days': 1.0, 'source_format': 'reverse_translate', 'tokens': [{'word_key': 'gato', 'correct': 0}]},
+            hist,
+        )
+        r1 = temporal_features_before_answer(hist, 'gato', 'reverse_translate', 1.02)
+        self.assertEqual(r1['is_unseen_word'], 0)
+        self.assertEqual(r1['prev_word_wrong'], 1)
+        self.assertEqual(r1['prev_word_correct'], 0)
+        self.assertAlmostEqual(r1['dt_word_days'], 0.02, places=6)
+        self.assertAlmostEqual(r1['das3h_w_att_1h'], math.log1p(1), places=6)
+        self.assertAlmostEqual(r1['das3h_w_wins_1h'], 0.0, places=6)
+
+        trace = das3h_trace_snapshot(hist, 'gato', 'reverse_translate', 3.5)
+        self.assertEqual(trace['w1h'], [0, 0])
+        self.assertEqual(trace['w7d'], [0, 1])
+        self.assertEqual(trace['wall'], [0, 1])
+
+    def test_extended_hlr_gradient(self):
+        res = verify_extended_hlr_grad()
+        self.assertLess(res['rel_err'], 1e-5)
+
+    def test_supervised_artifact_monotonicity_and_latency(self):
+        bundle_path = V2_DIR / 'supervised_v2.joblib'
+        self.assertTrue(bundle_path.exists(), f'Missing {bundle_path}')
+        bundle = joblib.load(bundle_path)
+        model = bundle['model']
+        hlr_model: ExtendedHLR = bundle['hlr_model']
+        lookup: ReferenceDifficultyLookup = bundle['difficulty_lookup']
+
+        catalog = json.loads((ROOT / 'data/v2/catalog_es_en_100.json').read_text(encoding='utf-8'))
+        words = [w['word_key'] for w in catalog['words']]
+        self.assertEqual(len(words), 100)
+
+        # Build a non-trivial prior encounter for 'agua' and verify monotonic decay over 0..14d
+        hist = TemporalHistory()
+        observe_temporal_exercise(
+            {'days': 1.0, 'source_format': 'reverse_translate', 'tokens': [{'word_key': 'agua', 'correct': 1}]},
+            hist,
+        )
+        deltas = [0.0, 10.0 / 1440.0, 1.0 / 24.0, 6.0 / 24.0, 1.0, 3.0, 7.0, 14.0]
+        base_row = temporal_features_before_answer(hist, 'agua', 'reverse_translate', 1.0)
+        rows_cp = [{**base_row, 'dt_word_days': dt, 'dt_wf_days': dt} for dt in deltas]
+        df_cp = pd.DataFrame(rows_cp)
+        wa, wfa, lc = lookup.transform(df_cp['target_word'].tolist(), df_cp['format'].tolist())
+        df_cp['oof_word_acc_smoothed'] = wa
+        df_cp['oof_wf_acc_smoothed'] = wfa
+        df_cp['log1p_oof_word_count'] = lc
+
+        p_hgb = model.predict_proba(prep_hgb_frame(df_cp))[:, 1]
+        p_hlr, half_lives, _ = hlr_model.predict_components(df_cp)
+        self.assertTrue(np.all(np.diff(p_hgb) <= 1e-7), f'Non-monotonic HGB curve: {p_hgb}')
+        self.assertTrue(np.all(np.diff(p_hlr) <= 1e-7), f'Non-monotonic HLR curve: {p_hlr}')
+        self.assertTrue(np.all((half_lives >= H_MIN - 1e-9) & (half_lives <= H_MAX + 1e-9)))
+
+        # Latency SLA: 100-word candidate batch < 50 ms
+        batch_rows = [temporal_features_before_answer(hist, w, 'reverse_translate', 2.0) for w in words]
+        batch_df = pd.DataFrame(batch_rows)
+        wa_b, wfa_b, lc_b = lookup.transform(batch_df['target_word'].tolist(), batch_df['format'].tolist())
+        batch_df['oof_word_acc_smoothed'] = wa_b
+        batch_df['oof_wf_acc_smoothed'] = wfa_b
+        batch_df['log1p_oof_word_count'] = lc_b
+        batch_hgb = prep_hgb_frame(batch_df)
+        _ = model.predict_proba(batch_hgb)
+        t0 = time.perf_counter()
+        _ = model.predict_proba(batch_hgb)[:, 1]
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.assertLess(elapsed_ms, 50.0, f'100-word batch took {elapsed_ms:.2f} ms')
+
+
+class TestProfilesAndUnsupervisedV2(unittest.TestCase):
+    def test_empty_profile_shrinks_to_priors_with_zero_confidence(self):
+        priors = {d: 0.5 for d in PROFILE_DIMS}
+        hist = ProfileHistoryV2()
+        prof = compute_profile_v2(hist, priors, PRIOR_WEIGHTS)
+        self.assertEqual(prof['confidence'], 0.0)
+        for d in PROFILE_DIMS:
+            self.assertAlmostEqual(prof['shrunk'][d], priors[d], places=7)
+
+    def test_select_target_parity_and_6d_formulas(self):
+        hard = {'agua'}
+        hist = ProfileHistoryV2()
+        ex = {
+            'days': 1.0,
+            'source_format': 'reverse_translate',
+            'tokens': [
+                {'word_key': 'el', 'pos': 'DET', 'correct': 1},
+                {'word_key': 'agua', 'pos': 'NOUN', 'correct': 0},
+            ],
+        }
+        updated = observe_profile_exercise(ex, hist, hard)
+        self.assertTrue(updated)
+        self.assertEqual(hist.attempt_count, 1)
+        self.assertEqual(hist.hard_n, 1)
+        self.assertEqual(hist.hard_correct, 0)
+
+        # Second occurrence at day 2.0 -> repeat_improvement & temporal_retention activate
+        observe_profile_attempt(hist, 'agua', 'listen', 2.0, 1, hard)
+        priors = {d: 0.7 for d in PROFILE_DIMS}
+        prof = compute_profile_v2(hist, priors, PRIOR_WEIGHTS)
+        self.assertAlmostEqual(prof['raw']['repeat_improvement'], 1.0, places=6)
+        self.assertAlmostEqual(prof['raw']['temporal_retention'], 1.0, places=6)
+        self.assertAlmostEqual(prof['counts']['temporal_retention'], 1.0, places=4)
+        self.assertGreater(prof['confidence'], 0.0)
+        self.assertLess(prof['confidence'], 1.0)
+
+    def test_unsupervised_bundle_scoring_and_audit_gates(self):
+        unsup = joblib.load(V2_DIR / 'unsupervised_v2.joblib')
+        audit = json.loads((V2_DIR / 'training_audit_v2.json').read_text(encoding='utf-8'))
+        bench_sup = json.loads((V2_DIR / 'supervised_benchmark_v2.json').read_text(encoding='utf-8'))
+        bench_unsup = json.loads((V2_DIR / 'unsupervised_benchmark_v2.json').read_text(encoding='utf-8'))
+
+        self.assertFalse(audit['dataset']['test_opened'])
+        self.assertFalse(audit['gates']['test_opened'])
+        self.assertTrue(audit['frozen_v1_unchanged'])
+        ok_gates = {k: v for k, v in audit['gates'].items() if k != 'test_opened'}
+        self.assertTrue(all(ok_gates.values()), f'Failed audit gate: {audit["gates"]}')
+        self.assertEqual(len(bench_sup['model_order']), 7)
+        self.assertEqual(len(bench_unsup['methods']), 7)
+
+        hist = ProfileHistoryV2()
+        for idx in range(14):
+            w = 'gato' if idx % 3 == 0 else 'casa'
+            mode = 'reverse_translate' if idx % 2 == 0 else 'listen'
+            observe_profile_attempt(hist, w, mode, float(idx) * 0.5, 1 if idx % 4 != 0 else 0, set(unsup['hard_words']))
+
+        scored = score_unsupervised_profile(hist, unsup)
+        k = len(unsup['groups'])
+        self.assertGreaterEqual(scored['group']['number'], 1)
+        self.assertLessEqual(scored['group']['number'], k)
+        prob_sum = sum(g['probability'] for g in scored['soft_groups'])
+        self.assertAlmostEqual(prob_sum, 1.0, places=5)
+        self.assertTrue(math.isfinite(scored['pca_2d']['pc1']))
+        self.assertTrue(math.isfinite(scored['anomaly']['score']))
+
+
+if __name__ == '__main__':
+    unittest.main()

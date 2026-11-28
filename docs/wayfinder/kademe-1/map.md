@@ -30,12 +30,12 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 - [Lock v2 model artifact layout, Variant B API schema, and legacy SQLite migration](issues/08-artifact-contract-and-migration.md): Locked `outputs/v2_models/` bundle (`supervised_v2.joblib`, `kmeans_6d_v2.joblib`, `training_audit_v2.json`), `histgbdt-das3h-v2` / `kmeans6d-v2` IDs, zero-edit Pilot isolation bridge in `TutorEngine.progress()`, Variant B payload/health JSON schema, and lossless v1 SQLite `upgrade_state()` migration.
 - [Write formal requirements, acquire Duolingo SLAM es_en (500 learners), and build 100-word catalog](issues/09-requirements-and-es-en-dataset.md): Authored `docs/requirements_v2.md` (`12` FR + `6` NFR + `8` MLR + RTM), verified `data_es_en.tar.gz` (`MD5 3c0bc0019ef772050482c570e0626447`), built `slam_es_en_500` (`500` learners: `273,308` TRAIN / `42,711` DEV / `43,130` sealed TEST), and curated `100`-word `6`-topic `catalog_es_en_100.json` (`100/100` TRAIN verified, `min=16`, `med=231`).
 - [Build 100-word Spanish audio, illustrations, CV visual embeddings, and offline speech scoring](issues/10-multimodal-assets-audio-vision.md): Generated `100/100` 16kHz Spanish WAVs (`es-ES-ElviraNeural`), `100/100` text-free SVG visuals, `359`-dim CV descriptors + Cosine k-NN `vision_embeddings_100.joblib`, and offline `faster-whisper tiny` + `MFCC-DTW` `SpeechScorer` (`4/4` unit tests passing).
+- [Train and benchmark 7 supervised models and 7 unsupervised methods on slam_es_en_500](issues/11-train-7-supervised-and-7-unsupervised.md): Trained & benchmarked 7 supervised (`hist_gbdt` winner: `strict30 log_loss=0.36439`, `DEV log_loss=0.40259`, `5.83 ms` batch-100, `0` Δt monotonicity violations) and 7 unsupervised methods on `1,901` `TRAIN` snapshots (`K-Means k=3`, `seed_ARI=0.9721`, `boot_ARI=0.7896`), keeping `test_opened=false` and frozen v1 SHA-256 unchanged (`7/7` tests passing).
 
 ## Execution roadmap
 
 Remaining open multimodal `EN -> ES` execution sequence:
 
-- [Train and benchmark 7 supervised models and 7 unsupervised methods on slam_es_en_500](issues/11-train-7-supervised-and-7-unsupervised.md) (`task`)
 - [Generate high-resolution SVG and PNG architecture, requirements, and ML comparison diagrams](issues/12-generate-v2-architecture-and-ml-diagrams.md) (`task`)
 - [Implement 4-modality EN->ES Adaptive ITS engine, Variant B English UI, demo time-warp, and tests](issues/13-implement-multimodal-its-engine-and-ui.md) (`task`)
 - [Run single-shot blind TEST verification on slam_es_en_500 and finalize Kademe 1 report](issues/14-blind-test-verification-and-final-report.md) (`task`)

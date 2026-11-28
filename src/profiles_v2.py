@@ -1,0 +1,339 @@
+"""Reusable 6-dimensional Behavioral Profile extractor, Empirical-Bayes shrinkage,
+and multi-method unsupervised runtime scorer (v2).
+
+Enforces 1-target-per-exercise parity (`select_target`) between SLAM histories
+and live `Attempt` streams.
+"""
+from __future__ import annotations
+
+from collections import defaultdict, deque
+from dataclasses import dataclass, field
+import math
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+
+from profiles import select_target
+from temporal_features import read_slam_exercises
+
+PROFILE_DIMS = [
+    'text_accuracy',
+    'listen_accuracy',
+    'repeat_improvement',
+    'temporal_retention',
+    'hard_word_accuracy',
+    'session_stability',
+]
+
+PRIOR_WEIGHTS = {
+    'text_accuracy': 6.0,
+    'listen_accuracy': 6.0,
+    'repeat_improvement': 6.0,
+    'temporal_retention': 6.0,
+    'hard_word_accuracy': 6.0,
+    'session_stability': 3.0,
+}
+
+SNAPSHOT_CHECKPOINTS = (12, 36, 100)
+PROFILE_MODEL_VERSION = 'unsupervised6d-v2'
+_LOG1P_24 = math.log1p(24.0)
+
+
+@dataclass
+class ProfileHistoryV2:
+    """Causal target-level state used identically on SLAM and live student histories."""
+
+    attempt_count: int = 0
+    recent_text: deque = field(default_factory=lambda: deque(maxlen=30))
+    recent_listen: deque = field(default_factory=lambda: deque(maxlen=30))
+    recent_36: deque = field(default_factory=lambda: deque(maxlen=36))
+    word_outcomes: dict = field(default_factory=lambda: defaultdict(list))
+    last_word_day: dict = field(default_factory=dict)
+    ret_w_sum: float = 0.0
+    ret_wc_sum: float = 0.0
+    hard_n: int = 0
+    hard_correct: int = 0
+
+
+def observe_profile_attempt(
+    history: ProfileHistoryV2,
+    word_key: str,
+    mode: str,
+    day: float,
+    correct: int,
+    hard_words: set[str],
+) -> None:
+    """Update 6D behavioral accumulators for a single completed target attempt."""
+    c = 1 if int(correct) == 1 else 0
+    d = float(day)
+    history.attempt_count += 1
+    history.recent_36.append(c)
+
+    if mode == 'reverse_translate':
+        history.recent_text.append(c)
+    elif mode in ('listen', 'speak'):
+        history.recent_listen.append(c)
+
+    history.word_outcomes[word_key].append(c)
+
+    prev_day = history.last_word_day.get(word_key)
+    if prev_day is not None and d > prev_day:
+        dt_hours = (d - prev_day) * 24.0
+        w = math.log1p(dt_hours) / _LOG1P_24
+        history.ret_w_sum += w
+        history.ret_wc_sum += w * c
+    history.last_word_day[word_key] = d
+
+    if word_key in hard_words:
+        history.hard_n += 1
+        history.hard_correct += c
+
+
+def observe_profile_exercise(
+    exercise: dict,
+    history: ProfileHistoryV2,
+    hard_words: set[str],
+) -> bool:
+    """Project a SLAM exercise onto 1 canonical target via select_target() and update."""
+    target = select_target(exercise['tokens'])
+    if target is None:
+        return False
+    observe_profile_attempt(
+        history=history,
+        word_key=target['word_key'],
+        mode=exercise['source_format'],
+        day=float(exercise['days']),
+        correct=int(target['correct']),
+        hard_words=hard_words,
+    )
+    return True
+
+
+def extract_raw_profile_v2(history: ProfileHistoryV2) -> tuple[dict[str, float], dict[str, float]]:
+    """Compute unshrunk 6D measurements and effective sample counts n_j."""
+    n_text = float(len(history.recent_text))
+    text_acc = float(sum(history.recent_text) / n_text) if n_text > 0 else 0.0
+
+    n_listen = float(len(history.recent_listen))
+    listen_acc = float(sum(history.recent_listen) / n_listen) if n_listen > 0 else 0.0
+
+    occ1 = []
+    occ2 = []
+    for outcomes in history.word_outcomes.values():
+        if len(outcomes) >= 2:
+            occ1.append(outcomes[0])
+            occ2.extend(outcomes[1:])
+    n_rep = float(len(occ2))
+    rep_imp = float(np.mean(occ2) - np.mean(occ1)) if n_rep > 0 else 0.0
+
+    n_ret = float(history.ret_w_sum)
+    ret_acc = float(history.ret_wc_sum / n_ret) if n_ret > 0 else 0.0
+
+    n_hard = float(history.hard_n)
+    hard_acc = float(history.hard_correct / n_hard) if n_hard > 0 else 0.0
+
+    blocks = len(history.recent_36) // 6
+    if blocks >= 2:
+        r_list = list(history.recent_36)
+        block_accs = [sum(r_list[i * 6 : (i + 1) * 6]) / 6.0 for i in range(blocks)]
+        std_val = float(np.std(block_accs, ddof=1))
+        stab = max(0.0, 1.0 - 2.0 * std_val)
+        n_stab = float(blocks - 1)
+    else:
+        stab = 0.0
+        n_stab = 0.0
+
+    raw = {
+        'text_accuracy': text_acc,
+        'listen_accuracy': listen_acc,
+        'repeat_improvement': rep_imp,
+        'temporal_retention': ret_acc,
+        'hard_word_accuracy': hard_acc,
+        'session_stability': stab,
+    }
+    counts = {
+        'text_accuracy': n_text,
+        'listen_accuracy': n_listen,
+        'repeat_improvement': n_rep,
+        'temporal_retention': n_ret,
+        'hard_word_accuracy': n_hard,
+        'session_stability': n_stab,
+    }
+    return raw, counts
+
+
+def compute_profile_v2(
+    history: ProfileHistoryV2,
+    priors: dict[str, float],
+    prior_weights: dict[str, float] | None = None,
+) -> dict:
+    """Apply Empirical-Bayes shrinkage and bounded Profile Confidence in [0, 1]."""
+    weights = prior_weights if prior_weights is not None else PRIOR_WEIGHTS
+    raw, counts = extract_raw_profile_v2(history)
+    shrunk = {}
+    conf_terms = []
+    for dim in PROFILE_DIMS:
+        n_j = counts[dim]
+        m_j = float(weights[dim])
+        mu_j = float(priors[dim])
+        shrunk[dim] = float((n_j * raw[dim] + m_j * mu_j) / (n_j + m_j)) if (n_j + m_j) > 0 else mu_j
+        conf_terms.append(n_j / (n_j + m_j) if (n_j + m_j) > 0 else 0.0)
+    confidence = float(sum(conf_terms) / len(PROFILE_DIMS))
+    return {
+        'raw': raw,
+        'shrunk': shrunk,
+        'counts': counts,
+        'priors': {d: float(priors[d]) for d in PROFILE_DIMS},
+        'confidence': confidence,
+        'attempt_count': int(history.attempt_count),
+        'vector': [shrunk[d] for d in PROFILE_DIMS],
+    }
+
+
+def extract_train_multisnapshots(
+    hard_words: set[str],
+    dataset_dir: Path | str | None = None,
+) -> tuple[np.ndarray, list[dict], dict[str, float]]:
+    """Extract deduplicated TRAIN checkpoints [12, 36, 100*, end] and cp=end priors."""
+    histories = defaultdict(ProfileHistoryV2)
+    learner_exercises: dict[str, list[dict]] = defaultdict(list)
+
+    for ex in read_slam_exercises('train', dataset_dir=dataset_dir):
+        if select_target(ex['tokens']) is not None:
+            learner_exercises[ex['learner_id']].append(ex)
+
+    raw_snapshots = []
+    end_rows = []
+
+    for lid in sorted(learner_exercises.keys()):
+        exs = learner_exercises[lid]
+        total = len(exs)
+        checkpoints = {}
+        for cp in SNAPSHOT_CHECKPOINTS:
+            if cp == 100:
+                if total > 100:
+                    checkpoints[cp] = str(cp)
+            elif total >= cp:
+                checkpoints[cp] = str(cp)
+        checkpoints[total] = 'end'
+
+        hist = histories[lid]
+        for idx, ex in enumerate(exs, start=1):
+            observe_profile_exercise(ex, hist, hard_words)
+            if idx in checkpoints:
+                raw, counts = extract_raw_profile_v2(hist)
+                rec = {
+                    'learner_id': lid,
+                    'checkpoint': checkpoints[idx],
+                    'attempt_count': int(hist.attempt_count),
+                    'total_learner_attempts': int(total),
+                    'raw': raw,
+                    'counts': counts,
+                }
+                raw_snapshots.append(rec)
+                if checkpoints[idx] == 'end':
+                    end_rows.append(rec)
+
+    priors = {}
+    for dim in PROFILE_DIMS:
+        num = sum(r['counts'][dim] * r['raw'][dim] for r in end_rows if r['counts'][dim] > 0)
+        den = sum(r['counts'][dim] for r in end_rows if r['counts'][dim] > 0)
+        priors[dim] = float(num / den) if den > 0 else 0.5
+
+    matrix = np.empty((len(raw_snapshots), len(PROFILE_DIMS)), dtype=np.float64)
+    snapshots_meta = []
+    for row_idx, rec in enumerate(raw_snapshots):
+        shrunk = {}
+        conf_terms = []
+        for dim_idx, dim in enumerate(PROFILE_DIMS):
+            n_j = rec['counts'][dim]
+            m_j = float(PRIOR_WEIGHTS[dim])
+            mu_j = priors[dim]
+            val = (n_j * rec['raw'][dim] + m_j * mu_j) / (n_j + m_j)
+            shrunk[dim] = float(val)
+            matrix[row_idx, dim_idx] = val
+            conf_terms.append(n_j / (n_j + m_j))
+        snapshots_meta.append({
+            'learner_id': rec['learner_id'],
+            'checkpoint': rec['checkpoint'],
+            'attempt_count': rec['attempt_count'],
+            'total_learner_attempts': rec['total_learner_attempts'],
+            'confidence': float(sum(conf_terms) / len(PROFILE_DIMS)),
+            'raw': rec['raw'],
+            'shrunk': shrunk,
+            'counts': rec['counts'],
+        })
+
+    return matrix, snapshots_meta, priors
+
+
+def score_unsupervised_profile(history: ProfileHistoryV2, bundle: dict) -> dict:
+    """Compute shrunk 6D profile + K-Means group + GMM posteriors + PCA 2D + IsoForest outlier."""
+    profile = compute_profile_v2(
+        history=history,
+        priors=bundle['priors'],
+        prior_weights=bundle.get('prior_weights', PRIOR_WEIGHTS),
+    )
+    vec = np.asarray([profile['vector']], dtype=np.float64)
+    scaled = bundle['scaler'].transform(vec)
+
+    kmeans = bundle['kmeans']
+    raw_cluster = int(kmeans.predict(scaled)[0])
+    raw_to_disp = bundle['raw_to_display_group']
+    disp_group = int(raw_to_disp[raw_cluster])
+    group_meta = next(g for g in bundle['groups'] if g['number'] == disp_group)
+
+    centers_scaled = kmeans.cluster_centers_
+    dists = np.linalg.norm(centers_scaled - scaled[0], axis=1)
+
+    gmm = bundle['gmm']
+    gmm_raw_probs = gmm.predict_proba(scaled)[0]
+    gmm_to_disp = bundle['gmm_to_display_group']
+    disp_probs = {g['number']: 0.0 for g in bundle['groups']}
+    for raw_idx, prob in enumerate(gmm_raw_probs):
+        mapped_disp = int(gmm_to_disp[raw_idx])
+        disp_probs[mapped_disp] += float(prob)
+
+    soft_groups = [
+        {
+            'number': g['number'],
+            'title': g['title'],
+            'probability': float(disp_probs[g['number']]),
+            'prob_pct': round(100.0 * disp_probs[g['number']], 1),
+        }
+        for g in bundle['groups']
+    ]
+
+    pca_coords = bundle['pca'].transform(scaled)[0]
+    iso_score = float(bundle['isolation_forest'].decision_function(scaled)[0])
+    iso_pred = int(bundle['isolation_forest'].predict(scaled)[0])
+
+    return {
+        'version': bundle.get('version', PROFILE_MODEL_VERSION),
+        'status': 'provisional',
+        'confidence': profile['confidence'],
+        'attempt_count': profile['attempt_count'],
+        'raw': profile['raw'],
+        'shrunk': profile['shrunk'],
+        'counts': profile['counts'],
+        'priors': profile['priors'],
+        'group': {
+            **group_meta,
+            'distance_scaled': float(dists[raw_cluster]),
+        },
+        'soft_groups': soft_groups,
+        'pca_2d': {
+            'pc1': float(pca_coords[0]),
+            'pc2': float(pca_coords[1]),
+        },
+        'anomaly': {
+            'score': iso_score,
+            'is_outlier': bool(iso_pred == -1),
+            'note': (
+                'Unusual behavioral pattern compared with reference learners (adaptive hint only).'
+                if iso_pred == -1
+                else 'Within typical behavioral manifold.'
+            ),
+        },
+    }
