@@ -9,7 +9,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 import copy
 import json
+import re
 import time
+import unicodedata
 import uuid
 
 import joblib
@@ -610,6 +612,10 @@ class TutorEngine:
             'started_at': time.time(),
             'history_before': sc['history'],
             'model_version': MODEL_VERSION,
+            'hint_level': 0,
+            'eliminated_option_keys': [],
+            'speak_attempts': [],
+            'last_pronunciation': None,
         }
 
         if mode == VISUAL:
@@ -659,6 +665,99 @@ class TutorEngine:
             introduced.append(pending['word_id'])
         state['intro_card'] = None
         state['stage'] = 'question'
+
+    @staticmethod
+    def _strip_accents_lower(text: str) -> str:
+        nfkd = unicodedata.normalize('NFKD', str(text or ''))
+        return ''.join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+
+    @classmethod
+    def _mask_target_in_sentence(cls, sentence: str, target_word: str) -> str:
+        target = str(target_word or '').strip()
+        sent = str(sentence or '').strip()
+        if not sent or not target:
+            return f"First 2 letters: '{target[:2]}...'" if len(target) >= 2 else ''
+        norm_target = cls._strip_accents_lower(target)
+        replaced = {'count': 0}
+
+        def _repl(match: re.Match) -> str:
+            tok = match.group(0)
+            if cls._strip_accents_lower(tok) == norm_target:
+                replaced['count'] += 1
+                return '____'
+            return tok
+
+        masked = re.sub(r'[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+', _repl, sent)
+        if replaced['count'] > 0:
+            return f'Example sentence: "{masked}"'
+        return f"First 2 letters: '{target[:2]}...'"
+
+    @classmethod
+    def _masked_word_hint(cls, target_word: str) -> str:
+        target = str(target_word or '').strip()
+        parts = target.split()
+        masked_parts = []
+        for part in parts:
+            if len(part) <= 1:
+                masked_parts.append(part)
+            else:
+                masked_parts.append(part[0] + ' ' + ' '.join('_' for _ in part[1:]))
+        letter_count = sum(len(p) for p in parts)
+        first_ch = parts[0][0] if parts and parts[0] else ''
+        return f"Starts with '{first_ch}': {'  '.join(masked_parts)} ({letter_count} letters)"
+
+    @classmethod
+    def _max_hint_level(cls, mode: str) -> int:
+        return 1 if mode == SPEAK else 2
+
+    @classmethod
+    def _build_unlocked_hints(cls, word: dict, pending: dict) -> dict:
+        mode = pending['format']
+        max_lvl = cls._max_hint_level(mode)
+        lvl = max(0, min(max_lvl, int(pending.get('hint_level', 0))))
+        items = []
+        if lvl >= 1:
+            if mode in (TEXT, LISTEN):
+                items.append({'level': 1, 'label': 'Letter Mask', 'text': cls._masked_word_hint(word['target_word'])})
+            elif mode == VISUAL:
+                n_elim = len(pending.get('eliminated_option_keys', []))
+                items.append({'level': 1, 'label': '50/50 Filter', 'text': f'50/50 Hint: {n_elim} visually similar distractors removed.'})
+            elif mode == SPEAK:
+                items.append({
+                    'level': 1,
+                    'label': 'Pronunciation Tip',
+                    'text': "Listen to 'Hear Model' once more, note stressed vowels, and speak clearly at a steady pace.",
+                })
+        if lvl >= 2:
+            if mode == TEXT:
+                items.append({
+                    'level': 2,
+                    'label': 'Context Clue',
+                    'text': cls._mask_target_in_sentence(word.get('example_es', ''), word['target_word']),
+                })
+            elif mode == LISTEN:
+                items.append({'level': 2, 'label': 'Meaning Clue', 'text': f"English meaning: {word.get('english', '')}"})
+            elif mode == VISUAL:
+                ex = str(word.get('example_es', '')).strip()
+                items.append({'level': 2, 'label': 'Spanish Context', 'text': f'Spanish example: "{ex}"' if ex else 'Use the audio playback above.'})
+        return {'level': lvl, 'max_level': max_lvl, 'items': items}
+
+    def request_hint(self, state: dict, question_id: str | None = None) -> None:
+        session = state.get('session') or {}
+        pending = session.get('pending')
+        if pending and pending.get('model_version') != MODEL_VERSION:
+            raise TutorError('Question prediction was upgraded. Please reload before requesting a hint.')
+        if state.get('stage') != 'question' or not pending or (question_id and pending['id'] != question_id):
+            raise TutorError('No active prompt is open for a hint.')
+        max_lvl = self._max_hint_level(pending['format'])
+        curr_lvl = int(pending.get('hint_level', 0))
+        if curr_lvl >= max_lvl:
+            raise TutorError('All hints for this prompt are already revealed.')
+        new_lvl = curr_lvl + 1
+        pending['hint_level'] = new_lvl
+        if pending['format'] == VISUAL and new_lvl == 1 and not pending.get('eliminated_option_keys'):
+            wrong_keys = [o['option_key'] for o in pending.get('visual_options', []) if o['word_id'] != pending['word_id']]
+            pending['eliminated_option_keys'] = wrong_keys[:2]
 
     def warp_time(self, state: dict, delta_days: float | None = None, reset: bool = False) -> None:
         """Isolated Demo Time Simulation: shifts virtual clock forward without altering past history."""
@@ -712,6 +811,12 @@ class TutorEngine:
         correct: int,
         spelling_hint: dict | None = None,
         pronunciation: dict | None = None,
+        outcome_kind: str = 'standard',
+        hint_level: int = 0,
+        assisted_correct: bool = False,
+        speak_tries: int = 0,
+        speak_eventually_passed: bool | None = None,
+        passed_on_retry: bool = False,
     ) -> None:
         session = state['session']
         question = session['pending']
@@ -719,6 +824,7 @@ class TutorEngine:
         now = time.time()
         sim_offset = float(state.get('demo_time_offset_days', 0.0))
         day_now = self.effective_day(state, now=now)
+        hint_used = int(hint_level) > 0
 
         attempt = {
             'id': question['id'],
@@ -731,6 +837,13 @@ class TutorEngine:
             'category': question['category'],
             'submitted': submitted_label,
             'correct': int(correct),
+            'outcome_kind': outcome_kind,
+            'hint_used': hint_used,
+            'hint_level': int(hint_level),
+            'assisted_correct': bool(assisted_correct),
+            'speak_tries': int(speak_tries),
+            'speak_eventually_passed': speak_eventually_passed,
+            'passed_on_retry': bool(passed_on_retry),
             'day': day_now,
             'time_simulated': sim_offset > 0.0,
             'demo_time_offset_days': sim_offset,
@@ -764,6 +877,13 @@ class TutorEngine:
         expected_es = word['target_word']
         state['feedback'] = {
             'correct': int(correct),
+            'outcome_kind': outcome_kind,
+            'hint_used': hint_used,
+            'hint_level': int(hint_level),
+            'assisted_correct': bool(assisted_correct),
+            'speak_tries': int(speak_tries),
+            'speak_eventually_passed': speak_eventually_passed,
+            'passed_on_retry': bool(passed_on_retry),
             'submitted': submitted_label,
             'expected': expected_es,
             'expected_with_article': f"{word.get('article', '')} {expected_es}".strip(),
@@ -796,7 +916,14 @@ class TutorEngine:
                 state['diagnostic_complete'] = True
         self._sync_plan_slot_states(state)
 
-    def answer(self, state: dict, question_id: str, answer: str) -> None:
+    def answer(
+        self,
+        state: dict,
+        question_id: str,
+        answer: str | None = None,
+        dont_know: bool = False,
+        skip_speak: bool = False,
+    ) -> None:
         session = state['session']
         question = session['pending'] if session else None
         if question and question.get('model_version') != MODEL_VERSION:
@@ -806,30 +933,92 @@ class TutorEngine:
 
         word = self.words[question['word_id']]
         fmt = question['format']
+        hint_lvl = int(question.get('hint_level', 0))
+        prior_speak_tries = len(question.get('speak_attempts', []))
+        last_pron = question.get('last_pronunciation')
+
+        if dont_know:
+            self._record_graded_attempt(
+                state,
+                submitted_label="[I don't know]",
+                correct=0,
+                pronunciation=last_pron,
+                outcome_kind='dont_know',
+                hint_level=hint_lvl,
+                speak_tries=prior_speak_tries,
+                speak_eventually_passed=False if fmt == SPEAK else None,
+            )
+            return
+
+        if skip_speak:
+            if fmt != SPEAK or prior_speak_tries < 2:
+                raise TutorError('Try speaking at least twice before moving on, or choose "I don\'t know".')
+            self._record_graded_attempt(
+                state,
+                submitted_label=f'[Moved on after {prior_speak_tries} speaking tries]',
+                correct=0,
+                pronunciation=last_pron,
+                outcome_kind='speak_skipped',
+                hint_level=hint_lvl,
+                speak_tries=prior_speak_tries,
+                speak_eventually_passed=False,
+            )
+            return
 
         if fmt == VISUAL:
             choice = str(answer or '').strip()
             opts = question.get('visual_options', [])
+            eliminated = set(question.get('eliminated_option_keys', []))
             matched_opt = next(
                 (o for o in opts if o['option_key'] == choice or o['word_id'] == choice),
                 None,
             )
             if not matched_opt:
                 raise TutorError('Please choose one of the four visual cards.')
-            correct = int(matched_opt['word_id'] == word['id'])
+            if matched_opt['option_key'] in eliminated:
+                raise TutorError('That distractor was eliminated by your 50/50 hint.')
+            raw_correct = int(matched_opt['word_id'] == word['id'])
             chosen_word = self.words[matched_opt['word_id']]['target_word']
-            self._record_graded_attempt(state, submitted_label=chosen_word, correct=correct)
+            ml_correct = 0 if (raw_correct == 1 and hint_lvl > 0) else raw_correct
+            assisted = bool(raw_correct == 1 and hint_lvl > 0)
+            outcome_kind = 'assisted_hint' if assisted else 'standard'
+            self._record_graded_attempt(
+                state,
+                submitted_label=chosen_word,
+                correct=ml_correct,
+                outcome_kind=outcome_kind,
+                hint_level=hint_lvl,
+                assisted_correct=assisted,
+            )
             return
 
         if not isinstance(answer, str) or not answer.strip() or len(answer) > 80:
             raise TutorError('Please enter a short Spanish word.')
         grade = evaluate_spanish_text_answer(answer, word)
         spelling_hint = {'match_kind': grade['match_kind'], 'text': grade['hint']} if grade['hint'] else None
+        raw_correct = int(grade['correct'])
+        if raw_correct == 1 and (hint_lvl > 0 or prior_speak_tries > 0):
+            ml_correct = 0
+            assisted = hint_lvl > 0
+            retried = prior_speak_tries > 0
+            outcome_kind = 'assisted_hint' if assisted else 'speak_fallback_after_retry'
+        else:
+            ml_correct = raw_correct
+            assisted = False
+            retried = False
+            outcome_kind = 'standard'
         self._record_graded_attempt(
             state,
             submitted_label=answer.strip(),
-            correct=grade['correct'],
+            correct=ml_correct,
             spelling_hint=spelling_hint,
+            pronunciation=last_pron,
+            outcome_kind=outcome_kind,
+            hint_level=hint_lvl,
+            assisted_correct=assisted,
+            speak_tries=prior_speak_tries,
+            speak_eventually_passed=(True if (fmt == SPEAK and raw_correct == 1) else (False if fmt == SPEAK else None)),
+            passed_on_retry=retried,
         )
 
     def answer_speech(self, state: dict, question_id: str, raw_audio_bytes: bytes) -> None:
@@ -855,13 +1044,41 @@ class TutorEngine:
         except Exception as exc:
             raise TutorError(f'Could not decode microphone audio ({exc}). You may retry or type your answer.')
 
-        correct = 1 if scored['passed'] else 0
+        speak_attempts = question.setdefault('speak_attempts', [])
+        speak_attempts.append({
+            'transcript': scored.get('transcript', ''),
+            'pronunciation_score': scored.get('pronunciation_score', 0.0),
+            'passed': bool(scored.get('passed', False)),
+        })
+        question['last_pronunciation'] = scored
+        tries = len(speak_attempts)
+
+        if not scored['passed']:
+            # Retry-until-passed: stay on the active speaking question while preserving failed attempt telemetry
+            return
+
+        hint_lvl = int(question.get('hint_level', 0))
+        first_try_pass = (tries == 1 and hint_lvl == 0)
+        ml_correct = 1 if first_try_pass else 0
+        passed_on_retry = tries > 1
+        assisted = (tries == 1 and hint_lvl > 0)
+        outcome_kind = (
+            'standard'
+            if first_try_pass
+            else ('speak_passed_on_retry' if passed_on_retry else 'assisted_hint')
+        )
         sub_label = f"[Mic: {scored['transcript'] or 'unclear'} ({scored['pronunciation_score']*100:.0f}%)]"
         self._record_graded_attempt(
             state,
             submitted_label=sub_label,
-            correct=correct,
+            correct=ml_correct,
             pronunciation=scored,
+            outcome_kind=outcome_kind,
+            hint_level=hint_lvl,
+            assisted_correct=assisted,
+            speak_tries=tries,
+            speak_eventually_passed=True,
+            passed_on_retry=passed_on_retry,
         )
 
     def next_step(self, state: dict) -> None:
@@ -1026,21 +1243,29 @@ class TutorEngine:
             word = self.words[q['word_id']]
             mode = q['format']
             prompt_en = word.get('english', word.get('turkish', word['target_word']))
+            spanish_cue = f"{word.get('article', '')} {word['target_word']}".strip()
+            eliminated_keys = set(q.get('eliminated_option_keys', []))
             question = {
                 'id': q['id'],
                 'mode': mode,
                 'category': q['category'],
                 'topic': self.topics[word['topic_id']]['title'],
-                'prompt': prompt_en if mode in (TEXT, VISUAL) else None,
-                'audio': self.audio_url(word['id']) if mode in (LISTEN, SPEAK) else None,
+                'prompt': prompt_en if mode == TEXT else (spanish_cue if mode == VISUAL else None),
+                'audio': self.audio_url(word['id']) if mode in (LISTEN, SPEAK, VISUAL) else None,
                 'visual_options': (
                     [
-                        {'option_key': o['option_key'], 'image': o['image'], 'cosine_similarity': o['cosine_similarity']}
+                        {
+                            'option_key': o['option_key'],
+                            'image': o['image'],
+                            'cosine_similarity': o['cosine_similarity'],
+                            'eliminated': o['option_key'] in eliminated_keys,
+                        }
                         for o in q.get('visual_options', [])
                     ]
                     if mode == VISUAL
                     else None
                 ),
+                'hint': self._build_unlocked_hints(word, q),
                 'prediction': (
                     None
                     if session['kind'] == 'diagnostic'
@@ -1063,18 +1288,20 @@ class TutorEngine:
                         'reason': q['reason'],
                     }
                 ),
-                'letter_hint': (
-                    {'first': word['target_word'][0], 'length': len(word['target_word'])}
-                    if mode == TEXT
-                    else None
-                ),
+                'letter_hint': None,
             }
             if mode == SPEAK:
+                speak_tries = len(q.get('speak_attempts', []))
                 question['speak_target'] = {
                     'spanish': word['target_word'],
                     'article': word.get('article', ''),
                     'english': prompt_en,
                     'image': self.visual_url(word['id']),
+                }
+                question['speak_state'] = {
+                    'tries': speak_tries,
+                    'can_skip': speak_tries >= 2,
+                    'last_pronunciation': copy.deepcopy(q.get('last_pronunciation')),
                 }
 
         feedback = copy.deepcopy(state['feedback'])
@@ -1092,7 +1319,8 @@ class TutorEngine:
             target_w = self.words[task['word_id']]
             visual = {
                 'id': task['id'],
-                'prompt': target_w.get('english', target_w['target_word']),
+                'prompt': f"{target_w.get('article', '')} {target_w['target_word']}".strip(),
+                'audio': self.audio_url(task['word_id']),
                 'image': self.visual_url(task['word_id']),
                 'options': [
                     {
@@ -1110,6 +1338,7 @@ class TutorEngine:
                     correct=task['correct'],
                     expected=task['word_id'],
                     target_word=target_w['target_word'],
+                    english=target_w.get('english', ''),
                     example=target_w.get('example_es', ''),
                 )
 

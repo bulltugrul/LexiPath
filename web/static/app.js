@@ -470,6 +470,27 @@ function renderTimeWarpBar(data) {
     </div>`;
 }
 
+function renderHintAndSupportControls(q) {
+  const hint = q.hint || { level: 0, max_level: 2, items: [] };
+  const items = hint.items || [];
+  const maxed = hint.level >= hint.max_level;
+  const hintBoxHtml = items.length ? `
+    <div class="hint-box">
+      <strong>Unlocked Hints (${hint.level}/${hint.max_level})</strong>
+      <ul>${items.map((it) => `<li><span class="hint-tag">${esc(it.label)}:</span> ${esc(it.text)}</li>`).join('')}</ul>
+      <small class="small-copy" style="display:block;margin-top:4px;color:#92400e">Hint active — logged as assisted recall (0 in ML history) so LexiPath checks unassisted recall later.</small>
+    </div>` : '';
+
+  return `
+    ${hintBoxHtml}
+    <div class="support-actions">
+      <button type="button" class="secondary-button" id="hint-btn" ${maxed ? 'disabled' : ''}>
+        💡 ${maxed ? `All Hints Used (${hint.level}/${hint.max_level})` : `Hint (${hint.level}/${hint.max_level})`}
+      </button>
+      <button type="button" class="secondary-button" id="dont-know-btn">I don't know</button>
+    </div>`;
+}
+
 function renderQuestionCard(data) {
   const q = data.question;
   const meta = MODE_META[q.mode] || { label: q.mode, cls: '' };
@@ -480,7 +501,7 @@ function renderQuestionCard(data) {
   if (q.mode === 'reverse_translate') {
     interactionHtml = `
       <h2>Translate into Spanish</h2>
-      <p class="topic-line">Topic: ${esc(q.topic)} · Letter hint: starts with <strong>${esc(q.letter_hint?.first)}</strong> (${q.letter_hint?.length} letters)</p>
+      <p class="topic-line">Topic: ${esc(q.topic)} · Written recall task</p>
       <div class="word-cue">${esc(q.prompt)}</div>
       <form class="answer-form" id="answer-form">
         <div class="accent-bar">${SPANISH_ACCENTS.map((ch) => `<button type="button" class="accent-key" data-ch="${esc(ch)}">${esc(ch)}</button>`).join('')}</div>
@@ -504,6 +525,18 @@ function renderQuestionCard(data) {
       </form>`;
   } else if (q.mode === 'speak') {
     const st = q.speak_target || {};
+    const sp = q.speak_state || { tries: 0, can_skip: false, last_pronunciation: null };
+    let retryBanner = '';
+    if (sp.last_pronunciation) {
+      const lp = sp.last_pronunciation;
+      retryBanner = `
+        <div class="speak-retry-banner">
+          <strong>Attempt #${sp.tries} needs another try</strong>
+          <p style="margin:6px 0;font-size:13.5px">${esc(lp.feedback)} · ASR heard: <code>${esc(lp.transcript || '—')}</code> (${pct(lp.pronunciation_score)} combined · Whisper ${pct(lp.transcript_score)} · DTW ${pct(lp.acoustic_score)})</p>
+          <p class="small-copy" style="margin:0;color:#831843">Listen to <strong>Hear Model</strong> and try speaking again until you pass${sp.can_skip ? ', or click Move on below.' : '.'}</p>
+          ${sp.can_skip ? `<button type="button" class="secondary-button" id="speak-skip-btn" style="margin-top:10px">Move on (after ${sp.tries} tries)</button>` : ''}
+        </div>`;
+    }
     interactionHtml = `
       <h2>Speak the Spanish word aloud</h2>
       <p class="topic-line">Topic: ${esc(q.topic)} · Evaluated offline by faster-whisper (es) + MFCC-DTW</p>
@@ -517,6 +550,7 @@ function renderQuestionCard(data) {
         </div>
         <div class="speak-status" id="mic-status">Click "Start Recording", say "${esc(st.spanish)}", then stop to score locally.</div>
       </div>
+      ${retryBanner}
       <details class="prediction-details">
         <summary>No microphone available? Type response fallback</summary>
         <form class="answer-form" id="answer-form">
@@ -527,14 +561,17 @@ function renderQuestionCard(data) {
   } else if (q.mode === 'visual') {
     const opts = q.visual_options || [];
     interactionHtml = `
-      <h2>Select the illustration that matches the English cue</h2>
+      <h2>Select the illustration that matches the Spanish word</h2>
       <p class="topic-line">Topic: ${esc(q.topic)} · Hard-negative distractors picked via 359-D CV Cosine k-NN</p>
       <div class="word-cue">${esc(q.prompt)}</div>
+      <div class="audio-area" style="margin:12px 0;padding:12px">
+        <button type="button" class="play-button" id="play-q-audio"><span class="speaker">🔊</span> Hear Spanish Word</button>
+      </div>
       <div class="visual-grid-4">
         ${opts.map((o) => `
-          <button type="button" class="visual-choice-btn" data-opt-key="${esc(o.option_key)}">
+          <button type="button" class="visual-choice-btn${o.eliminated ? ' eliminated' : ''}" data-opt-key="${esc(o.option_key)}" ${o.eliminated ? 'disabled' : ''}>
             <img src="${esc(o.image)}" alt="Visual candidate">
-            <small>Select Card</small>
+            <small>${o.eliminated ? 'Eliminated (50/50)' : 'Select Card'}</small>
           </button>`).join('')}
       </div>`;
   }
@@ -549,6 +586,7 @@ function renderQuestionCard(data) {
         ${simOffset > 0 ? '<span class="badge sim">Simulated Clock Active</span>' : ''}
       </div>
       ${interactionHtml}
+      ${renderHintAndSupportControls(q)}
       ${renderPredictionBox(q)}
     </div>`;
 }
@@ -556,6 +594,23 @@ function renderQuestionCard(data) {
 function renderFeedbackCard(data) {
   const f = data.feedback;
   const ok = Number(f.correct) === 1;
+  const retriedPass = Boolean(f.passed_on_retry);
+  const assistedPass = Boolean(f.assisted_correct);
+  const skipped = f.outcome_kind === 'dont_know' || f.outcome_kind === 'speak_skipped';
+  const symbolCls = ok ? '' : ((retriedPass || assistedPass) ? 'assisted' : 'incorrect');
+  const symbolChar = (ok || retriedPass || assistedPass) ? '✓' : '✕';
+  let titleText = ok ? 'Correct!' : 'Keep practicing this word';
+  let statusNoteHtml = '';
+  if (retriedPass) {
+    titleText = `Pronunciation mastered on attempt #${f.speak_tries || 2}!`;
+    statusNoteHtml = '<div class="hint-banner">Logged as a first-attempt miss (0) in ML history for honest review scheduling while letting you finish once pronounced correctly.</div>';
+  } else if (assistedPass) {
+    titleText = 'Correct (with hint)';
+    statusNoteHtml = '<div class="hint-banner">Logged as assisted recall (0 in ML history) so LexiPath checks unassisted recall later.</div>';
+  } else if (skipped) {
+    titleText = "Skipped — let's review this word";
+  }
+
   const hintHtml = f.spelling_hint ? `<div class="hint-banner">${esc(f.spelling_hint.text)}</div>` : '';
   let pronHtml = '';
   if (f.pronunciation) {
@@ -577,9 +632,10 @@ function renderFeedbackCard(data) {
 
   return `
     <div class="panel question-card">
-      <div class="feedback-symbol ${ok ? '' : 'incorrect'}">${ok ? '✓' : '✕'}</div>
-      <h2 class="feedback-title">${ok ? 'Correct!' : 'Keep practicing this word'}</h2>
+      <div class="feedback-symbol ${symbolCls}">${symbolChar}</div>
+      <h2 class="feedback-title">${esc(titleText)}</h2>
       <p class="submitted">Your response: <strong>${esc(f.submitted)}</strong></p>
+      ${statusNoteHtml}
       ${hintHtml}
       ${pronHtml}
       <p class="expected-word">${esc(f.expected_with_article || f.expected)}</p>
@@ -624,15 +680,15 @@ function renderSummaryScreen(data) {
       <div class="panel" style="margin-top:20px">
         <h2>Post-Round CV Visual Discrimination</h2>
         <p class="hint">${esc(v.reason)}</p>
-        <p style="font-size:18px;margin:10px 0">Which card matches <strong>${esc(v.prompt)}</strong>?</p>
+        <p style="font-size:18px;margin:10px 0">Which card matches <strong>${esc(v.prompt)}</strong>? ${v.audio ? '<button type="button" class="play-button" id="play-vis-audio" style="margin-left:10px;padding:6px 12px;font-size:13.5px"><span class="speaker">🔊</span> Hear Word</button>' : ''}</p>
         <div class="visual-grid-4">
           ${v.options.map((o) => `
             <button type="button" class="visual-choice-btn" data-vis-id="${esc(o.id)}" ${v.answered ? 'disabled' : ''}>
               <img src="${esc(o.image)}" alt="">
-              <small>${v.answered && o.id === v.expected ? `✓ ${esc(v.target_word)}` : 'Choose'}</small>
+              <small>${v.answered && o.id === v.expected ? `✓ ${esc(v.target_word)}${v.english ? ` (${esc(v.english)})` : ''}` : 'Choose'}</small>
             </button>`).join('')}
         </div>
-        ${v.answered ? `<p class="${v.correct ? 'result-ok' : 'result-error'}">${v.correct ? 'Correct! Queued (+0.35 bonus) for text/listen check.' : `Expected "${esc(v.target_word)}". Queued (+0.35 bonus) for reinforcement.`} Example: ${esc(v.example)}</p>` : ''}
+        ${v.answered ? `<p class="${v.correct ? 'result-ok' : 'result-error'}">${v.correct ? `Correct! "${esc(v.target_word)}" (${esc(v.english || '')}) queued (+0.35 bonus) for text/listen check.` : `Expected "${esc(v.target_word)}" (${esc(v.english || '')}). Queued (+0.35 bonus) for reinforcement.`} Example: ${esc(v.example)}</p>` : ''}
       </div>`;
   } else if (!diagNeeded) {
     visualSection = `
@@ -776,7 +832,7 @@ function wireTutorEvents(data) {
 
     document.querySelectorAll('.visual-choice-btn[data-opt-key]').forEach((btn) => {
       btn.addEventListener('click', async () => {
-        if (appState.busy) return;
+        if (appState.busy || btn.disabled) return;
         appState.busy = true;
         try {
           appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/answer`, {
@@ -787,6 +843,45 @@ function wireTutorEvents(data) {
         } catch (err) { showError(err.message); }
         finally { appState.busy = false; }
       });
+    });
+
+    document.getElementById('hint-btn')?.addEventListener('click', async () => {
+      if (appState.busy) return;
+      appState.busy = true;
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/hint`, {
+          method: 'POST',
+          body: JSON.stringify({ question_id: q.id }),
+        });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+      finally { appState.busy = false; }
+    });
+
+    document.getElementById('dont-know-btn')?.addEventListener('click', async () => {
+      if (appState.busy) return;
+      appState.busy = true;
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/answer`, {
+          method: 'POST',
+          body: JSON.stringify({ question_id: q.id, dont_know: true }),
+        });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+      finally { appState.busy = false; }
+    });
+
+    document.getElementById('speak-skip-btn')?.addEventListener('click', async () => {
+      if (appState.busy) return;
+      appState.busy = true;
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/answer`, {
+          method: 'POST',
+          body: JSON.stringify({ question_id: q.id, skip_speak: true }),
+        });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+      finally { appState.busy = false; }
     });
 
     const recBtn = document.getElementById('mic-record-btn');
@@ -872,6 +967,8 @@ function wireTutorEvents(data) {
         renderTutor();
       } catch (err) { showError(err.message); }
     });
+
+    document.getElementById('play-vis-audio')?.addEventListener('click', () => playUrl(data.visual?.audio));
 
     document.querySelectorAll('.visual-choice-btn[data-vis-id]').forEach((btn) => {
       btn.addEventListener('click', async () => {

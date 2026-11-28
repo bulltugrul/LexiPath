@@ -174,7 +174,15 @@ h3{font-size:16px;margin:0 0 10px}
 .topic-tags span{font-size:12px;background:#edf3f7;border-radius:6px;padding:5px 8px;color:#4f697e}
 
 .feedback-symbol{width:44px;height:44px;display:grid;place-items:center;border-radius:50%;background:#dff3e9;color:#1b6d47;font-size:22px;font-weight:700}
+.feedback-symbol.assisted{background:#fef3c7;color:#b45309}
 .feedback-symbol.incorrect{background:#fcebe5;color:#b1432d}
+.support-actions{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}
+.hint-box{background:#fffbeb;border:1px solid #fcd34d;border-radius:11px;padding:12px 14px;margin-top:14px;font-size:13.5px;color:#78350f}
+.hint-box ul{margin:6px 0 0;padding-left:18px}
+.hint-tag{font-weight:700}
+.visual-choice-btn.eliminated{opacity:.28;border-style:dashed;cursor:not-allowed;transform:none}
+.visual-choice-btn.eliminated:hover{border-color:#cbd5e1;transform:none}
+.speak-retry-banner{background:#fff1f2;border:1px solid #fda4af;border-radius:11px;padding:13px 15px;margin:12px 0;color:#881337}
 .expected-word{font-size:34px;font-weight:700;color:var(--teal);margin:14px 0 4px}
 .translation{font-size:16px;color:var(--muted);margin:0 0 12px}
 .example-sentence{padding:14px 16px;background:#f0f5f8;border-radius:10px;font-size:16px;line-height:1.5;margin:14px 0}

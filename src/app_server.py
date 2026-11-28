@@ -171,10 +171,25 @@ def create_app(db_path=None):
         state = store.change(learner_id, lambda s: engine.complete_intro(s, data.get('question_id')))
         return jsonify(engine.payload(state))
 
+    @app.post('/api/learners/<learner_id>/hint')
+    def hint(learner_id):
+        data = body()
+        state = store.change(learner_id, lambda s: engine.request_hint(s, data.get('question_id')))
+        return jsonify(engine.payload(state))
+
     @app.post('/api/learners/<learner_id>/answer')
     def answer(learner_id):
         data = body()
-        state = store.change(learner_id, lambda s: engine.answer(s, data.get('question_id'), data.get('answer')))
+        state = store.change(
+            learner_id,
+            lambda s: engine.answer(
+                s,
+                data.get('question_id'),
+                data.get('answer'),
+                dont_know=bool(data.get('dont_know', False)),
+                skip_speak=bool(data.get('skip_speak', False)),
+            ),
+        )
         return jsonify(engine.payload(state))
 
     @app.post('/api/learners/<learner_id>/speak')
