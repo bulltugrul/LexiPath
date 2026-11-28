@@ -1,0 +1,91 @@
+{
+  "generated_from_audit_utc": "2026-11-28T13:23:17.004065+00:00",
+  "test_opened": false,
+  "frozen_v1_unchanged": true,
+  "diagram_count": 5,
+  "diagrams": [
+    {
+      "id": "01_architecture",
+      "title": "System Architecture & Requirements Flow",
+      "subtitle": "End-to-end FR/NFR/MLR traceability from slam_es_en_500 to Variant B UI.",
+      "requirements_covered": [
+        "FR-01..12",
+        "NFR-01..06",
+        "MLR-01..08"
+      ],
+      "svg_file": "01_system_architecture_and_requirements.svg",
+      "png_file": "01_system_architecture_and_requirements.png",
+      "bytes_svg": 31850,
+      "bytes_png": 705758,
+      "sha256_svg": "0a6115e7ac7f1715d9846e399db144c32dfc9d22c4b954333d3e6f999d86e11c",
+      "sha256_png": "77fc737d855d880713951280fbc01bf72cff70ad41fc584bd445761bd1cf6c3d"
+    },
+    {
+      "id": "02_supervised_benchmark",
+      "title": "7 Supervised Models & Monotonic Forgetting Curves",
+      "subtitle": "strict30 cold-start vs DEV metrics, error PR-AUC, latency SLA, and 0->14d decay.",
+      "requirements_covered": [
+        "FR-05",
+        "NFR-02",
+        "NFR-03",
+        "MLR-02",
+        "MLR-03",
+        "MLR-04"
+      ],
+      "svg_file": "02_supervised_7_benchmark_and_forgetting.svg",
+      "png_file": "02_supervised_7_benchmark_and_forgetting.png",
+      "bytes_svg": 84411,
+      "bytes_png": 526614,
+      "sha256_svg": "21e9c3491acd59dac12fcd34b4864610e6a299d3e96e4c6c87e79edb99aafada",
+      "sha256_png": "c658c4f0db6385f7a391da722131f2c9f663c51f67cc668544e8ea85e7f6845e"
+    },
+    {
+      "id": "03_unsupervised_pca_grid",
+      "title": "7 Unsupervised Methods 2D PCA Comparison Grid",
+      "subtitle": "K-Means k=3, GMM, Ward, HDBSCAN, Spectral, Isolation Forest & PCA loadings on 1,901 snapshots.",
+      "requirements_covered": [
+        "FR-07",
+        "MLR-05"
+      ],
+      "svg_file": "03_unsupervised_7_methods_pca_grid.svg",
+      "png_file": "03_unsupervised_7_methods_pca_grid.png",
+      "bytes_svg": 1960687,
+      "bytes_png": 1873007,
+      "sha256_svg": "208b6151fc7f704944da621a3828b099120e4b1e775f927a2d4915ac89f1b82c",
+      "sha256_png": "b6b428666ff4fa9ca53da92d773c882d2c88edc32a12793ce92b2e96dd6f8a8d"
+    },
+    {
+      "id": "04_ward_and_selection",
+      "title": "Ward Dendrogram & Cluster Selection Curves",
+      "subtitle": "Ward hierarchical merge tree, K-Means ARI stability gates, GMM BIC, and PCA scree.",
+      "requirements_covered": [
+        "FR-07",
+        "MLR-05",
+        "MLR-08"
+      ],
+      "svg_file": "04_ward_dendrogram_and_selection_curves.svg",
+      "png_file": "04_ward_dendrogram_and_selection_curves.png",
+      "bytes_svg": 76681,
+      "bytes_png": 510649,
+      "sha256_svg": "f43ce8112542242f081a42beb5f1894d4e667a3f6e344d59eb85a714631eb8f3",
+      "sha256_png": "0367c097ea3ba2354cb817534734794671dcbe65ebdf2d20c01696b535212107"
+    },
+    {
+      "id": "05_ari_and_vision_map",
+      "title": "Cross-Method ARI Heatmap & 100-Word CV Visual Map",
+      "subtitle": "5x5 pairwise cluster agreement alongside 359-D HSV/HOG/RGB/Hu k-NN distractor graph.",
+      "requirements_covered": [
+        "FR-10",
+        "MLR-05",
+        "MLR-07",
+        "MLR-08"
+      ],
+      "svg_file": "05_ari_heatmap_and_visual_similarity_map.svg",
+      "png_file": "05_ari_heatmap_and_visual_similarity_map.png",
+      "bytes_svg": 65086,
+      "bytes_png": 365898,
+      "sha256_svg": "9271e4700364e4800b1364c5ae076317b62babadc0c1758b4c6915649bc1a55e",
+      "sha256_png": "1447a92875af48dab5c1a72b39e64629ae60d6a71cbbfdf19dfeb8bee962de50"
+    }
+  ]
+}
