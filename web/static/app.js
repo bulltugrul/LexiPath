@@ -988,7 +988,7 @@ async function openHowItWorks() {
           </div>
           <div>
             <strong>External Pre-trained Perception Backbone:</strong>
-            <ul class="small-copy">${(prov.external_pretrained_backbone || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+            <ul class="small-copy">${(prov.external_pretrained_perception_backbone || prov.external_pretrained_backbone || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
           </div>
         </div>
       </div>
