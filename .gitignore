@@ -15,6 +15,7 @@ data/demo/
 data/raw/
 !data/raw/slam/download_verification*.json
 data/prepared/slam_es_en_500/*.jsonl
+outputs/v2_models/whisper_cache/
 tmp/
 archive/
 
