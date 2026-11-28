@@ -27,12 +27,12 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 - [Define 6-dimensional behavioral profile, shrinkage priors, confidence metric, and multi-snapshot K-Means](issues/05-six-dim-profile-and-clustering.md): Locked 1-target/exercise parity, 6 behavioral formulas (rolling 30 text/listen, paired repeat delta, log-hour-weighted retention, TRAIN<0.80 hard-word acc, 6-block ddof=1 stability), Empirical-Bayes shrinkage (m=6, m_stab=3) + profile_confidence, 773 deduplicated TRAIN snapshots ([12, 36, 100*, end]), and k∈{3..6} K-Means with >=5% size, seed ARI>=0.85, learner-bootstrap ARI>=0.70, and highest-silhouette selection.
 - [Design cluster-driven round composition and continuous P(correct | Δt) word-selection policy](issues/06-adaptive-policy-design.md): Locked confidence-weighted centroid+profile blend for dynamic softmax text/listen (β=6) and TRAIN-prior-centered review/new (β=12, clamped 1..5) round slots, symmetric Learning Zone U_new (p*=0.70) and asymmetric U_rev (σ=0.14/0.45 + repair need + log1p(Δt)/log1p(14) urgency), evenly interleaved start-of-round slots with live per-question scoring, last-1 UX + wrong<2 guards, pool-exhaustion fallback, and +0.35 visual_review_queue bonus.
 - [Specify LexiPath v2 explainable UI for Δt context, 6D profile, and adaptive policy rationale](issues/07-explainable-ui-v2-design.md): Selected Variant B (Radar Analitik; 3-variant prototype archived on local branch `prototype/ui-v2`): in-card Learning Zone SVG gauge + Δt + 2-col DAS3H trace + 6-slot sidebar tracker, and 2-col summary with 6-axis SVG radar + Profile Confidence ring alongside Adaptive Policy ratio bars & plain-Turkish rationale.
+- [Lock v2 model artifact layout, Variant B API schema, and legacy SQLite migration](issues/08-artifact-contract-and-migration.md): Locked `outputs/v2_models/` bundle (`supervised_v2.joblib`, `kmeans_6d_v2.joblib`, `training_audit_v2.json`), `histgbdt-das3h-v2` / `kmeans6d-v2` IDs, zero-edit Pilot isolation bridge in `TutorEngine.progress()`, Variant B payload/health JSON schema, and lossless v1 SQLite `upgrade_state()` migration.
 
 ## Not yet specified
 
-All remaining Kademe 1 design and execution work has graduated into concrete tickets:
+All design decisions (`01`–`08`) are settled. Remaining Kademe 1 execution work:
 
-- [Lock v2 model artifact layout, Variant B API schema, and legacy SQLite migration](issues/08-artifact-contract-and-migration.md) (`grilling`)
 - [Train and audit production v2 HistGradientBoosting and 6D K-Means artifacts](issues/09-train-v2-production-models.md) (`task`)
 - [Implement v2 adaptive TutorEngine, SQLite migration, Variant B UI, and tests](issues/10-implement-v2-engine-and-ui.md) (`task`)
 - [Run single-shot blind TEST verification and final v1 vs v2 comparison report](issues/11-blind-test-verification.md) (`task`)
