@@ -1,4 +1,9 @@
-"""İki sabit modeli öğrenci oturumuna bağlayan açık ve yerel kurallar."""
+"""Multimodal EN->ES TutorEngine (v2): HistGBDT + Extended HLR + 6D Unsupervised + Vision + Speech.
+
+Preserves strict read-only isolation for legacy src/pilot.py and frozen v1 .joblib artifacts.
+"""
+from __future__ import annotations
+
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,22 +15,51 @@ import uuid
 import joblib
 import pandas as pd
 
-from features import FEATURES
-from experimental_features import (
-    FORMAT_FEATURES, RECENT_FEATURES, ExperimentalHistory,
-    experimental_features_before_answer, observe_experimental_exercise,
+from adaptive_policy import (
+    ALL_MODALITIES,
+    LISTEN,
+    SPEAK,
+    TEXT,
+    VISUAL,
+    build_diagnostic_plan,
+    compute_round_plan,
+    compute_word_utility,
+    evaluate_spanish_text_answer,
+    format_dt_label,
+    format_half_life_label,
+    pick_visual_distractors,
 )
+from experimental_features import (
+    ExperimentalHistory,
+    experimental_features_before_answer,
+    observe_experimental_exercise,
+)
+from features import FEATURES
+from experimental_features import FORMAT_FEATURES, RECENT_FEATURES
+from learning_evidence import attempt_summary, pattern_guidance
 from profiles import PROFILE_FEATURES, ProfileHistory, observe_for_profile, profile_snapshot
-from learning_evidence import attempt_summary,pattern_guidance
+from profiles_v2 import (
+    PROFILE_DIMS,
+    ProfileHistoryV2,
+    observe_profile_attempt,
+    score_unsupervised_profile,
+)
+from speech_scoring import SpeechScorer
+from temporal_features import (
+    HGB_ALL_COLS,
+    MODEL_VERSION,
+    TemporalHistory,
+    das3h_trace_snapshot,
+    observe_temporal_exercise,
+    prep_hgb_frame,
+    temporal_features_before_answer,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
-TEXT = 'reverse_translate'
-LISTEN = 'listen'
-ACTIVE_FEATURES = FEATURES + FORMAT_FEATURES + RECENT_FEATURES
-MODEL_VERSION = 'lr12-format-recent10-v1'
 LEGACY_MODEL_VERSION = 'lr6-v1'
-MODEL_PATH = ROOT / 'outputs/dev_feature_experiments/format_and_recent_model.joblib'
-VISUAL_WORDS = ['cat','dog','bird','fish','apple','banana','book','car']
+ACTIVE_FEATURES = HGB_ALL_COLS
+V1_ACTIVE_FEATURES = FEATURES + FORMAT_FEATURES + RECENT_FEATURES
+VISUAL_WORDS = ['cat', 'dog', 'bird', 'fish', 'apple', 'banana', 'book', 'car']
 
 
 class TutorError(ValueError):
@@ -33,339 +67,984 @@ class TutorError(ValueError):
 
 
 def normalized_answer(value):
-    return value.strip().strip('.,!?;:\"\' ').lower()
+    return str(value).strip().strip('.,!?;:\"\' ').lower()
 
 
 def exercise_from_attempt(attempt, index):
-    """Uygulamada zaten tek hedef var; eğitimdeki aynı geçmiş işlevleri kullanılır."""
+    """Build single-target causal exercise dict from a stored learner attempt."""
     return {
-        'learner_id': attempt['learner_id'], 'exercise_id': attempt['id'],
-        'source_order': index, 'days': attempt['day'], 'source_format': attempt['format'],
-        'tokens': [{'instance_id': attempt['id'] + '-word', 'word_key': attempt['word_id'],
-                    'pos': 'NOUN', 'correct': attempt['correct'], 'source_error': 1-attempt['correct']}],
+        'learner_id': attempt['learner_id'],
+        'exercise_id': attempt['id'],
+        'source_order': index,
+        'days': float(attempt['day']),
+        'source_format': attempt['format'],
+        'tokens': [{
+            'instance_id': str(attempt['id']) + '-word',
+            'word_key': attempt['word_id'],
+            'pos': 'NOUN',
+            'correct': int(attempt['correct']),
+            'source_error': 1 - int(attempt['correct']),
+        }],
     }
+
+
+class _CompatLookupDict(dict):
+    """Primary v2 dict with read-only fallback for legacy Pilot / migrated v1 IDs."""
+
+    def __init__(self, primary: dict, fallback: dict):
+        super().__init__(primary)
+        self._fallback = fallback
+
+    def __missing__(self, key):
+        if key in self._fallback:
+            return self._fallback[key]
+        raise KeyError(key)
 
 
 class TutorEngine:
     def __init__(self):
-        self.catalog = json.loads((ROOT / 'data/prototype/catalog.json').read_text(encoding='utf-8'))
-        self.words = {word['id']: word for word in self.catalog['words']}
-        self.audio_keys = {word_id: uuid.uuid4().hex for word_id in self.words}
-        self.audio_words = {key: word_id for word_id, key in self.audio_keys.items()}
-        self.topics = {topic['id']: topic for topic in self.catalog['topics']}
-        self.logistic = joblib.load(MODEL_PATH)
-        self.kmeans = joblib.load(ROOT / 'outputs/kmeans_first_run/kmeans_model.joblib')
-        comparison = json.loads((ROOT / 'outputs/kmeans_first_run/comparison.json').read_text(encoding='utf-8'))
-        chosen = next(candidate for candidate in comparison['candidates'] if candidate['selected'])
-        self.groups = {group['model_label']: group for group in chosen['groups']}
-        assert self.logistic.named_steps['classifier'].classes_.tolist() == [0, 1]
-        assert self.logistic.feature_names_in_.tolist() == ACTIVE_FEATURES
-        assert len(self.words) >= 24
+        # Load v2 100-word EN->ES catalog & models
+        self.catalog = json.loads((ROOT / 'data/v2/catalog_es_en_100.json').read_text(encoding='utf-8'))
+        self._v2_words = {word['id']: word for word in self.catalog['words']}
+        self._v2_topics = {topic['id']: topic for topic in self.catalog['topics']}
 
-    def new_learner(self, name, topics):
+        # Load frozen v1 catalog & models READ-ONLY exclusively for src/pilot.py & legacy v1 reads
+        v1_catalog = json.loads((ROOT / 'data/prototype/catalog.json').read_text(encoding='utf-8'))
+        self._v1_words = {
+            w['id']: {
+                **w,
+                'word_key': w['id'],
+                'english': w['target_word'],
+                'article': '',
+                'example_es': w.get('example', ''),
+                'example_en': '',
+            }
+            for w in v1_catalog['words']
+        }
+        self._v1_topics = {t['id']: t for t in v1_catalog['topics']}
+
+        self.words = _CompatLookupDict(self._v2_words, self._v1_words)
+        self.topics = _CompatLookupDict(self._v2_topics, self._v1_topics)
+
+        self.v2_word_ids = set(self._v2_words.keys())
+        self.legacy_word_ids = set(self._v1_words.keys()) - self.v2_word_ids
+
+        all_word_ids = list(self._v2_words.keys()) + sorted(self.legacy_word_ids)
+        self.audio_keys = {wid: uuid.uuid4().hex for wid in all_word_ids}
+        self.audio_words = {key: wid for wid, key in self.audio_keys.items()}
+
+        # v2 production ML bundles
+        sup_bundle = joblib.load(ROOT / 'outputs/v2_models/supervised_v2.joblib')
+        self.hist_gbdt = sup_bundle['model']
+        self.hlr_model = sup_bundle['hlr_model']
+        self.difficulty_lookup = sup_bundle['difficulty_lookup']
+        self.hard_words = set(sup_bundle['hard_words'])
+        self.unsupervised_bundle = joblib.load(ROOT / 'outputs/v2_models/unsupervised_v2.joblib')
+        self.vision_bundle = joblib.load(ROOT / 'outputs/v2_models/vision_embeddings_100.joblib')
+        self._speech_scorer: SpeechScorer | None = None
+
+        # Frozen v1 Pilot-isolation artifacts (read-only)
+        self.v1_logistic = joblib.load(ROOT / 'outputs/dev_feature_experiments/format_and_recent_model.joblib')
+        self.v1_kmeans = joblib.load(ROOT / 'outputs/kmeans_first_run/kmeans_model.joblib')
+        v1_comp = json.loads((ROOT / 'outputs/kmeans_first_run/comparison.json').read_text(encoding='utf-8'))
+        v1_chosen = next(c for c in v1_comp['candidates'] if c['selected'])
+        self.v1_groups = {g['model_label']: g for g in v1_chosen['groups']}
+
+        assert len(self.words) == 100
+        assert len(self.topics) == 6
+
+    @property
+    def speech_scorer(self) -> SpeechScorer:
+        if self._speech_scorer is None:
+            self._speech_scorer = SpeechScorer()
+        return self._speech_scorer
+
+    @staticmethod
+    def _is_pilot_state(state: dict) -> bool:
+        return 'records' in state and 'session' not in state
+
+    def audio_url(self, word_id: str) -> str:
+        key = self.audio_keys.get(word_id)
+        if not key:
+            return ''
+        return f'/audio/{key}.wav'
+
+    def visual_url(self, word_id: str) -> str:
+        key = self.audio_keys.get(word_id)
+        if not key:
+            return ''
+        return f'/visual-es/{key}.svg'
+
+    def effective_day(self, state: dict, now: float | None = None) -> float:
+        cur_now = time.time() if now is None else float(now)
+        offset = float(state.get('demo_time_offset_days', 0.0))
+        prior_day = float(state['attempts'][-1]['day']) if state.get('attempts') else 0.0
+        elapsed_real = max(0.0, (cur_now - float(state['created_at'])) / 86400.0)
+        return max(prior_day, elapsed_real + offset)
+
+    def new_learner(self, name: str, topics: list[str]) -> dict:
         selected = list(dict.fromkeys(topics))
-        if not selected or any(topic not in self.topics for topic in selected):
-            raise TutorError('En az bir konu seçmelisin.')
-        name = (name or 'Öğrenci').strip()
-        if not name or len(name) > 40:
-            raise TutorError('Adın veya takma adın 1–40 karakter olmalı.')
-        state = {'id': uuid.uuid4().hex, 'name': name, 'topics': selected, 'created_at': time.time(),
-                 'active_model_version': MODEL_VERSION,
-                 'diagnostic_complete': False, 'practice_rounds': 0, 'attempts': [],
-                 'session': None, 'feedback': None, 'stage': 'question'}
+        if not selected or any(topic not in self._v2_topics for topic in selected):
+            raise TutorError('Please select at least one Spanish learning topic.')
+        clean_name = (name or 'Learner').strip()
+        if not clean_name or len(clean_name) > 40:
+            raise TutorError('Name must be between 1 and 40 characters.')
+        state = {
+            'id': uuid.uuid4().hex,
+            'name': clean_name,
+            'topics': selected,
+            'created_at': time.time(),
+            'demo_time_offset_days': 0.0,
+            'active_model_version': MODEL_VERSION,
+            'diagnostic_complete': False,
+            'practice_rounds': 0,
+            'attempts': [],
+            'introduced_words': [],
+            'visual_attempts': [],
+            'visual_review_queue': [],
+            'session': None,
+            'feedback': None,
+            'stage': 'question',
+        }
         self.start_session(state, diagnostic=True)
         return state
 
-    def audio_url(self, word_id):
-        return '/audio/' + self.audio_keys[word_id] + '.wav'
+    def histories(self, state: dict):
+        if self._is_pilot_state(state):
+            learning, profile = ExperimentalHistory(), ProfileHistory()
+            for index, attempt in enumerate(state['attempts']):
+                ex = exercise_from_attempt(attempt, index)
+                observe_experimental_exercise(ex, learning)
+                observe_for_profile(ex, profile)
+            return learning, profile
 
-    def histories(self, state):
-        learning, profile = ExperimentalHistory(), ProfileHistory()
-        for index, attempt in enumerate(state['attempts']):
-            exercise = exercise_from_attempt(attempt, index)
-            observe_experimental_exercise(exercise, learning)
-            observe_for_profile(exercise, profile)
+        learning = TemporalHistory()
+        profile = ProfileHistoryV2()
+        for index, attempt in enumerate(state.get('attempts', [])):
+            ex = exercise_from_attempt(attempt, index)
+            observe_temporal_exercise(ex, learning)
+            observe_profile_attempt(
+                history=profile,
+                word_key=attempt['word_id'],
+                mode=attempt['format'],
+                day=float(attempt['day']),
+                correct=int(attempt['correct']),
+                hard_words=self.hard_words,
+            )
         return learning, profile
 
-    def score(self, state, words, mode):
-        history, _ = self.histories(state)
-        rows = [experimental_features_before_answer(history, word['id'], mode) for word in words]
-        frame = pd.DataFrame(rows, columns=ACTIVE_FEATURES)
-        probabilities = self.logistic.predict_proba(frame)[:, 1]
-        return {word['id']: {'p_correct': float(prob), 'features': row,
-                            'history': self.history_snapshot(history, word['id'], mode)}
-                for word, prob, row in zip(words, probabilities, rows)}
-
     @staticmethod
-    def history_snapshot(history, word, mode):
+    def history_snapshot(history, word: str, mode: str) -> dict:
         def pair(n, s):
-            return {'count': n, 'correct': s, 'smoothed_rate': (s+1)/(n+2)}
-        snapshot = {
+            return {'count': int(n), 'correct': int(s), 'smoothed_rate': (s + 1) / (n + 2)}
+
+        norm_mode = 'listen' if mode in (LISTEN, SPEAK) else 'reverse_translate'
+        snap = {
             'general': pair(history.target_count, history.correct_count),
             'word': pair(*history.words.get(word, (0, 0))),
-            'format': pair(*history.formats.get(mode, (0, 0))),
-            'word_format': pair(*history.word_formats.get((word, mode), (0, 0))),
-            'recent': pair(sum(n for n, _ in history.recent_exercises), sum(s for _, s in history.recent_exercises)),
+            'format': pair(*history.formats.get(norm_mode, (0, 0))),
+            'word_format': pair(*history.word_formats.get((word, norm_mode), (0, 0))),
+            'recent': pair(
+                sum(n for n, _ in history.recent_exercises),
+                sum(s for _, s in history.recent_exercises),
+            ),
         }
-        snapshot['recent']['exercises'] = len(history.recent_exercises)
-        return snapshot
+        snap['recent']['exercises'] = len(history.recent_exercises)
+        return snap
 
-    def upgrade_state(self, state):
-        """Eski cevapları koru; yalnız henüz cevaplanmamış sorunun tahminini yenile."""
-        pending = (state.get('session') or {}).get('pending')
+    def score(self, state: dict, words: list[dict], mode: str, day_override: float | None = None) -> dict:
+        if self._is_pilot_state(state):
+            history, _ = self.histories(state)
+            rows = [experimental_features_before_answer(history, w['id'], mode) for w in words]
+            frame = pd.DataFrame(rows, columns=V1_ACTIVE_FEATURES)
+            probs = self.v1_logistic.predict_proba(frame)[:, 1]
+            return {
+                w['id']: {
+                    'p_correct': float(p),
+                    'features': row,
+                    'history': self.history_snapshot(history, w['id'], mode),
+                }
+                for w, p, row in zip(words, probs, rows)
+            }
+
+        if not words:
+            return {}
+
+        history, _ = self.histories(state)
+        query_day = self.effective_day(state) if day_override is None else float(day_override)
+        word_keys = [w['id'] for w in words]
+        rows = [temporal_features_before_answer(history, wk, mode, query_day) for wk in word_keys]
+        df = pd.DataFrame(rows)
+        wa, wfa, lc = self.difficulty_lookup.transform(df['target_word'].tolist(), df['format'].tolist())
+        df['oof_word_acc_smoothed'] = wa
+        df['oof_wf_acc_smoothed'] = wfa
+        df['log1p_oof_word_count'] = lc
+
+        probs_hgb = self.hist_gbdt.predict_proba(prep_hgb_frame(df))[:, 1]
+        _, half_lives, p0_hlr = self.hlr_model.predict_components(df)
+
+        out = {}
+        for idx, wk in enumerate(word_keys):
+            trace = das3h_trace_snapshot(history, wk, mode, query_day)
+            row_features = {}
+            for col in HGB_ALL_COLS:
+                val = df.iloc[idx][col]
+                if pd.isna(val):
+                    row_features[col] = None
+                elif hasattr(val, 'item'):
+                    row_features[col] = val.item()
+                else:
+                    row_features[col] = val
+            out[wk] = {
+                'p_correct': float(probs_hgb[idx]),
+                'half_life_days': float(half_lives[idx]),
+                'half_life_label': format_half_life_label(float(half_lives[idx])),
+                'p0_hlr': float(p0_hlr[idx]),
+                'ref_difficulty': float(wa[idx]),
+                'wf_ref_difficulty': float(wfa[idx]),
+                'dt_days': trace['dt_days'],
+                'dt_label': format_dt_label(trace['dt_days']),
+                'prev_outcome': trace['prev_outcome'],
+                'das3h_trace': trace,
+                'features': row_features,
+                'history': self.history_snapshot(history, wk, mode),
+            }
+        return out
+
+    def _compute_next_round_plan(self, state: dict) -> dict:
+        _, profile_hist = self.histories(state)
+        scored = score_unsupervised_profile(profile_hist, self.unsupervised_bundle)
+        return compute_round_plan(
+            profile=scored,
+            priors=self.unsupervised_bundle['priors'],
+            has_visual_queue=bool(state.get('visual_review_queue')),
+        )
+
+    def _sync_plan_slot_states(self, state: dict) -> None:
+        session = state.get('session') or {}
+        plan = session.get('round_plan')
+        if not plan:
+            return
+        pos = int(session.get('position', 0))
+        completed = bool(session.get('completed'))
+        for idx, slot in enumerate(plan['slots']):
+            if completed or idx < pos:
+                slot['state'] = 'done'
+            elif idx == pos:
+                slot['state'] = 'now'
+            else:
+                slot['state'] = 'todo'
+
+    def upgrade_state(self, state: dict) -> None:
+        """Preserve completed v1 attempts & old feedback verbatim; upgrade pending predictions & v2 fields."""
+        if self._is_pilot_state(state):
+            return
+        state.setdefault('demo_time_offset_days', 0.0)
+        state.setdefault('introduced_words', [])
+        state.setdefault('visual_attempts', [])
+        state.setdefault('visual_review_queue', [])
+
+        session = state.get('session')
+        if session and session.get('kind') == 'practice' and not session.get('round_plan'):
+            plan = self._compute_next_round_plan(state)
+            session['round_plan'] = plan
+            self._sync_plan_slot_states(state)
+
+        pending = (session or {}).get('pending')
         if pending and pending.get('model_version') != MODEL_VERSION:
             word = self.words[pending['word_id']]
-            score = self.score(state, [word], pending['format'])[word['id']]
-            pending.update({'id': uuid.uuid4().hex, 'model_version': MODEL_VERSION,
-                            'features_before': score['features'], 'p_correct_before': score['p_correct'],
-                            'history_before': score['history'],
-                            'reason': 'Devam eden soru önceki sürümde seçilmişti. Tahmini güncel modelle, yalnız tamamlanmış geçmişinden yeniden hesaplandı.'})
-            state['model_update_notice'] = 'Devam eden sorunun tahmini güncellendi. Önceki cevapların korundu.'
+            scored = self.score(state, [word], pending['format'])[word['id']]
+            cat = pending.get('category', 'review')
+            in_vq = word['id'] in state.get('visual_review_queue', [])
+            util = compute_word_utility(
+                scored['p_correct'],
+                cat,
+                scored['dt_days'],
+                scored['half_life_days'],
+                in_visual_queue=in_vq,
+            )
+            pending.update({
+                'id': uuid.uuid4().hex,
+                'model_version': MODEL_VERSION,
+                'features_before': scored['features'],
+                'p_correct_before': scored['p_correct'],
+                'half_life_days': scored['half_life_days'],
+                'half_life_label': scored['half_life_label'],
+                'dt_days': scored['dt_days'],
+                'dt_label': scored['dt_label'],
+                'prev_outcome': scored['prev_outcome'],
+                'ref_difficulty': scored['ref_difficulty'],
+                'das3h_trace': scored['das3h_trace'],
+                'utility': util,
+                'history_before': scored['history'],
+                'reason': (
+                    'Pending question migrated from v1; prediction recomputed causally with '
+                    'monotonic HistGBDT + Extended HLR while preserving all completed answers.'
+                ),
+            })
+            state['model_update_notice'] = (
+                'Model upgraded to HistGBDT + Extended HLR (v2). Pending prediction refreshed; completed history preserved.'
+            )
         state['active_model_version'] = MODEL_VERSION
 
-    def diagnostic_plan(self):
-        by_topic = {topic: [w for w in self.catalog['words'] if w['topic_id'] == topic] for topic in self.topics}
-        plan = []
-        for position in range(4):
-            for topic in self.topics:
-                plan.append({'word_id': by_topic[topic][position]['id'],
-                             'format': TEXT if len(plan) % 2 == 0 else LISTEN})
-        return plan
-
-    def start_session(self, state, diagnostic=False):
+    def start_session(self, state: dict, diagnostic: bool = False) -> None:
         old = state.get('session')
         if old and not old['completed']:
-            raise TutorError('Önce devam eden çalışmanı tamamla.')
+            raise TutorError('Please finish your active session before starting a new round.')
         if old and not diagnostic and state['stage'] != 'summary':
-            raise TutorError('Yeni tura geçmeden önce mevcut çalışmanın sonuçlarını gör.')
+            raise TutorError('Please view your current round summary before starting the next round.')
         if not diagnostic and not state['diagnostic_complete']:
-            raise TutorError('Önce başlangıç değerlendirmesini tamamla.')
+            raise TutorError('Please complete the 12-question diagnostic first.')
+
         if not diagnostic:
             state['practice_rounds'] += 1
+        round_plan = None if diagnostic else self._compute_next_round_plan(state)
         state['session'] = {
-            'id': uuid.uuid4().hex, 'kind': 'diagnostic' if diagnostic else 'practice',
-            'round_number': state['practice_rounds'], 'position': 0,
-            'total': 12 if diagnostic else 6, 'completed': False, 'pending': None,
-            'word_counts': {}, 'wrong_counts': {}, 'answers': [],
-            'plan': self.diagnostic_plan() if diagnostic else None,
+            'id': uuid.uuid4().hex,
+            'kind': 'diagnostic' if diagnostic else 'practice',
+            'round_number': state['practice_rounds'],
+            'position': 0,
+            'total': 12 if diagnostic else 6,
+            'completed': False,
+            'pending': None,
+            'word_counts': {},
+            'wrong_counts': {},
+            'answers': [],
+            'plan': build_diagnostic_plan(self.catalog, state['topics']) if diagnostic else None,
+            'round_plan': round_plan,
         }
         state['feedback'] = None
+        state['intro_card'] = None
         state['stage'] = 'question'
         self.prepare_question(state)
 
-    def prepare_question(self, state):
+    def _select_practice_candidate(self, state: dict, session: dict, slot: dict) -> tuple[dict, str, dict, dict, str]:
+        mode = slot['format']
+        requested = slot['category']
+        seen = {a['word_id'] for a in state['attempts']}
+        last_word = state['attempts'][-1]['word_id'] if state['attempts'] else None
+        visual_queue = set(state.get('visual_review_queue', []))
+
+        topic_words = [w for w in self.catalog['words'] if w['topic_id'] in state['topics']]
+
+        def filter_pool(avoid_repeat_word: bool, max_round_occ: int):
+            return [
+                w for w in topic_words
+                if (not avoid_repeat_word or w['id'] != last_word)
+                and session['word_counts'].get(w['id'], 0) < max_round_occ
+                and session['wrong_counts'].get(w['id'], 0) < 2
+            ]
+
+        candidates = filter_pool(avoid_repeat_word=True, max_round_occ=1)
+        if not candidates:
+            candidates = filter_pool(avoid_repeat_word=True, max_round_occ=2)
+        if not candidates:
+            candidates = filter_pool(avoid_repeat_word=False, max_round_occ=2)
+        if not candidates:
+            raise TutorError('No eligible words remain in this round. Please start a fresh practice round.')
+
+        scores = self.score(state, candidates, mode)
+        category = requested
+        pool = [w for w in candidates if (w['id'] in seen) == (category == 'review')]
+        fallback = False
+        if not pool:
+            category = 'new' if requested == 'review' else 'review'
+            pool = [w for w in candidates if (w['id'] in seen) == (category == 'review')]
+            fallback = True
+        if not pool:
+            pool = candidates
+            fallback = True
+
+        # Update actual slot category if fallback switched new <-> review
+        slot['category'] = category
+
+        ranked = []
+        for w in pool:
+            sc = scores[w['id']]
+            in_vq = w['id'] in visual_queue
+            util = compute_word_utility(
+                p_correct=sc['p_correct'],
+                category=category,
+                dt_days=sc['dt_days'],
+                half_life_days=sc['half_life_days'],
+                in_visual_queue=in_vq,
+            )
+            ranked.append((util['total'], w['id'], w, sc, util, in_vq))
+
+        # Maximize utility, breaking ties deterministically on word_id
+        ranked.sort(key=lambda item: (-round(item[0], 10), item[1]))
+        _, _, word, sc, util, in_vq = ranked[0]
+
+        if category == 'review':
+            reason = (
+                f"Selected for review targeting the Learning Zone (p={sc['p_correct']*100:.0f}%, "
+                f"half-life {sc['half_life_label']}, {sc['dt_label'].lower()})."
+            )
+        else:
+            reason = (
+                f"Selected new Spanish word near optimal difficulty (predicted recall p={sc['p_correct']*100:.0f}%)."
+            )
+        if fallback:
+            reason = f'Planned "{requested}" pool depleted; switched cleanly to "{category}". ' + reason
+        if in_vq:
+            reason = 'Prioritized (+0.35 bonus) from your Visual Review Queue. ' + reason
+
+        return word, mode, sc, util, reason
+
+    def prepare_question(self, state: dict) -> None:
         state.pop('visual_task', None)
+        state['intro_card'] = None
         session = state['session']
         position = session['position']
+        seen = {a['word_id'] for a in state['attempts']}
+
         if session['kind'] == 'diagnostic':
             item = session['plan'][position]
             word = self.words[item['word_id']]
             mode = item['format']
             category = 'diagnostic'
-            reason = 'Başlangıç planı sabit: üç konudan dengeli metin ve dinleme soruları.'
-            score = self.score(state, [word], mode)[word['id']]
+            sc = self.score(state, [word], mode)[word['id']]
+            util = {'total': 0.0, 'learning_zone': 0.0, 'repair_need': 0.0, 'urgency_bonus': 0.0, 'visual_bonus': 0.0}
+            reason = 'Fixed 12-question baseline across your selected topics (model probabilities hidden during diagnostic).'
         else:
-            mode = TEXT if position % 2 == 0 else LISTEN
-            requested = ['review', 'review', 'new', 'review', 'review', 'new'][position]
-            seen = {attempt['word_id'] for attempt in state['attempts']}
-            recent = {attempt['word_id'] for attempt in state['attempts'][-2:]}
-            candidates = [w for w in self.catalog['words']
-                          if w['topic_id'] in state['topics'] and w['id'] not in recent
-                          and session['word_counts'].get(w['id'], 0) < 2
-                          and session['wrong_counts'].get(w['id'], 0) < 2]
-            scores = self.score(state, candidates, mode) if candidates else {}
-            category = requested
-            pool = [w for w in candidates if (w['id'] in seen) == (category == 'review')]
-            if category == 'review':
-                due = [w for w in pool if w['id'] in state.get('visual_review_queue', [])]
-                if due:
-                    pool = due
-            fallback = False
-            if not pool:
-                category = 'new' if requested == 'review' else 'review'
-                pool = [w for w in candidates if (w['id'] in seen) == (category == 'review')]
-                fallback = True
-            if not pool:
-                raise TutorError('Bu tur için uygun kelime kalmadı. Yeni bir çalışma turu gerekli.')
-            pool.sort(key=lambda w: ((scores[w['id']]['p_correct'] if category == 'review' else -scores[w['id']]['p_correct']), w['id']))
-            word = pool[0]
-            score = scores[word['id']]
-            reason = ('İlgi alanındaki tekrar kelimeleri arasında tahmini doğruluğu daha düşük olanlara öncelik verildi.'
-                      if category == 'review' else
-                      'İlgi alanındaki yeni kelimeler arasında tahmini doğruluğu daha yüksek olanla başlandı.')
-            if fallback:
-                reason = ('Bu adımda planlanan kelime havuzu uygun değildi; diğer havuz kullanıldı. ' + reason)
-            if word['id'] in state.get('visual_review_queue', []):
-                reason = 'Görsel çalışmadan sonraki metin/dinleme kontrolü; tekrar aralığı ve tur sınırları korunarak seçildi. ' + reason
-        session['pending'] = {
-            'id': uuid.uuid4().hex, 'word_id': word['id'], 'format': mode,
-            'category': category, 'reason': reason, 'p_correct_before': score['p_correct'],
-            'features_before': score['features'], 'started_at': time.time(),
-            'history_before': score['history'], 'model_version': MODEL_VERSION,
+            plan = session['round_plan']
+            self._sync_plan_slot_states(state)
+            slot = plan['slots'][position]
+            word, mode, sc, util, reason = self._select_practice_candidate(state, session, slot)
+            category = slot['category']
+
+        pending = {
+            'id': uuid.uuid4().hex,
+            'word_id': word['id'],
+            'format': mode,
+            'category': category,
+            'reason': reason,
+            'p_correct_before': sc['p_correct'],
+            'half_life_days': sc['half_life_days'],
+            'half_life_label': sc['half_life_label'],
+            'dt_days': sc['dt_days'],
+            'dt_label': sc['dt_label'],
+            'prev_outcome': sc['prev_outcome'],
+            'ref_difficulty': sc['ref_difficulty'],
+            'das3h_trace': sc['das3h_trace'],
+            'utility': util,
+            'features_before': sc['features'],
+            'started_at': time.time(),
+            'history_before': sc['history'],
+            'model_version': MODEL_VERSION,
         }
+
+        if mode == VISUAL:
+            allowed = {w['id'] for w in self.catalog['words'] if w['topic_id'] in state['topics']}
+            raw_opts = pick_visual_distractors(word['id'], self.vision_bundle, allowed_word_ids=allowed, k=3)
+            vis_opts = []
+            for opt in raw_opts:
+                opt_key = uuid.uuid4().hex[:12]
+                vis_opts.append({
+                    'option_key': opt_key,
+                    'word_id': opt['word_id'],
+                    'image': self.visual_url(opt['word_id']),
+                    'cosine_similarity': round(opt['cosine_similarity'], 3),
+                })
+            pending['visual_options'] = vis_opts
+
+        session['pending'] = pending
         state['model_update_notice'] = None
 
-    def answer(self, state, question_id, answer):
+        introduced = state.setdefault('introduced_words', [])
+        if session['kind'] == 'practice' and word['id'] not in seen and word['id'] not in introduced:
+            state['stage'] = 'intro'
+            state['intro_card'] = {
+                'question_id': pending['id'],
+                'word_id': word['id'],
+                'spanish': f"{word.get('article', '')} {word['target_word']}".strip(),
+                'target_word': word['target_word'],
+                'english': word['english'],
+                'topic': self.topics[word['topic_id']]['title'],
+                'audio': self.audio_url(word['id']),
+                'image': self.visual_url(word['id']),
+                'example_es': word.get('example_es', ''),
+                'example_en': word.get('example_en', ''),
+                'mode': mode,
+            }
+        else:
+            state['stage'] = 'question'
+
+    def complete_intro(self, state: dict, question_id: str | None = None) -> None:
+        if state.get('stage') != 'intro':
+            raise TutorError('No introduction card is currently active.')
+        pending = (state.get('session') or {}).get('pending')
+        if not pending or (question_id and pending['id'] != question_id):
+            raise TutorError('Introduction card is out of sync. Please refresh.')
+        introduced = state.setdefault('introduced_words', [])
+        if pending['word_id'] not in introduced:
+            introduced.append(pending['word_id'])
+        state['intro_card'] = None
+        state['stage'] = 'question'
+
+    def warp_time(self, state: dict, delta_days: float | None = None, reset: bool = False) -> None:
+        """Isolated Demo Time Simulation: shifts virtual clock forward without altering past history."""
+        session = state.get('session') or {}
+        if reset:
+            state['demo_time_offset_days'] = 0.0
+        elif delta_days is not None:
+            d = float(delta_days)
+            if d <= 0 or d > 365:
+                raise TutorError('Time-warp increment must be between 0 and 365 days.')
+            state['demo_time_offset_days'] = float(state.get('demo_time_offset_days', 0.0)) + d
+        else:
+            raise TutorError('Provide either delta_days or reset=True.')
+
+        pending = session.get('pending')
+        if pending and session.get('kind') == 'practice':
+            word = self.words[pending['word_id']]
+            sc = self.score(state, [word], pending['format'])[word['id']]
+            in_vq = word['id'] in state.get('visual_review_queue', [])
+            util = compute_word_utility(
+                sc['p_correct'],
+                pending['category'],
+                sc['dt_days'],
+                sc['half_life_days'],
+                in_visual_queue=in_vq,
+            )
+            pending.update({
+                'p_correct_before': sc['p_correct'],
+                'half_life_days': sc['half_life_days'],
+                'half_life_label': sc['half_life_label'],
+                'dt_days': sc['dt_days'],
+                'dt_label': sc['dt_label'],
+                'prev_outcome': sc['prev_outcome'],
+                'ref_difficulty': sc['ref_difficulty'],
+                'das3h_trace': sc['das3h_trace'],
+                'utility': util,
+                'features_before': sc['features'],
+                'history_before': sc['history'],
+            })
+
+    def _record_graded_attempt(
+        self,
+        state: dict,
+        submitted_label: str,
+        correct: int,
+        spelling_hint: dict | None = None,
+        pronunciation: dict | None = None,
+    ) -> None:
         session = state['session']
-        question = session['pending'] if session else None
-        if question and question.get('model_version') != MODEL_VERSION:
-            raise TutorError('Sorunun tahmini güncellendi. Cevaplamadan önce sayfayı yenile.')
-        if state['stage'] != 'question' or not question or question['id'] != question_id:
-            raise TutorError('Bu soru zaten cevaplandı veya güncellendi. Güncel ekranı kullan.')
-        if not isinstance(answer, str) or not answer.strip() or len(answer) > 80:
-            raise TutorError('Cevap alanına kısa bir İngilizce kelime yaz.')
+        question = session['pending']
         word = self.words[question['word_id']]
-        correct = int(normalized_answer(answer) == word['target_word'])
         now = time.time()
-        prior_day = state['attempts'][-1]['day'] if state['attempts'] else 0.0
+        sim_offset = float(state.get('demo_time_offset_days', 0.0))
+        day_now = self.effective_day(state, now=now)
+
         attempt = {
-            'id': question['id'], 'learner_id': state['id'], 'session_id': session['id'],
-            'kind': session['kind'], 'word_id': word['id'], 'topic_id': word['topic_id'],
-            'format': question['format'], 'category': question['category'],
-            'submitted': answer.strip(), 'correct': correct,
-            'day': max(prior_day, (now-state['created_at'])/86400),
+            'id': question['id'],
+            'learner_id': state['id'],
+            'session_id': session['id'],
+            'kind': session['kind'],
+            'word_id': word['id'],
+            'topic_id': word['topic_id'],
+            'format': question['format'],
+            'category': question['category'],
+            'submitted': submitted_label,
+            'correct': int(correct),
+            'day': day_now,
+            'time_simulated': sim_offset > 0.0,
+            'demo_time_offset_days': sim_offset,
             'timestamp': datetime.fromtimestamp(now, timezone.utc).isoformat(),
-            'elapsed_seconds_LOG_ONLY': max(0, now-question['started_at']),
-            'p_correct_before': question['p_correct_before'], 'features_before': question['features_before'],
+            'elapsed_seconds_LOG_ONLY': max(0.0, now - question['started_at']),
+            'p_correct_before': question['p_correct_before'],
+            'half_life_days': question.get('half_life_days'),
+            'dt_days': question.get('dt_days'),
+            'features_before': question['features_before'],
             'selection_reason': question['reason'],
-            'model_version': question['model_version'], 'history_before': copy.deepcopy(question['history_before']),
+            'model_version': question['model_version'],
+            'history_before': copy.deepcopy(question['history_before']),
         }
-        # Cevap kaydedildikten sonra iki model için geçmiş yeniden hesaplanabilir.
         state['attempts'].append(attempt)
+
         if word['id'] in state.get('visual_review_queue', []):
             state['visual_review_queue'].remove(word['id'])
             attempt['after_visual_review'] = True
+
         updated_history, _ = self.histories(state)
         history_after = self.history_snapshot(updated_history, word['id'], question['format'])
         attempt['history_after'] = history_after
+
         session['answers'].append(attempt['id'])
-        session['word_counts'][word['id']] = session['word_counts'].get(word['id'], 0)+1
+        session['word_counts'][word['id']] = session['word_counts'].get(word['id'], 0) + 1
         if not correct:
-            session['wrong_counts'][word['id']] = session['wrong_counts'].get(word['id'], 0)+1
+            session['wrong_counts'][word['id']] = session['wrong_counts'].get(word['id'], 0) + 1
         session['position'] += 1
         session['pending'] = None
+
+        expected_es = word['target_word']
         state['feedback'] = {
-            'correct': correct, 'submitted': answer.strip(), 'expected': word['target_word'],
-            'turkish': word['turkish'], 'example': word['example'], 'audio': word['audio'],
-            'category': question['category'], 'p_correct_before': question['p_correct_before'],
-            'features_before': question['features_before'], 'reason': question['reason'],
+            'correct': int(correct),
+            'submitted': submitted_label,
+            'expected': expected_es,
+            'expected_with_article': f"{word.get('article', '')} {expected_es}".strip(),
+            'english': word.get('english', ''),
+            'example': word.get('example_es', word.get('example', '')),
+            'example_en': word.get('example_en', ''),
+            'audio': self.audio_url(word['id']),
+            'image': self.visual_url(word['id']),
+            'format': question['format'],
+            'category': question['category'],
+            'p_correct_before': question['p_correct_before'],
+            'half_life_label': question.get('half_life_label'),
+            'dt_label': question.get('dt_label'),
+            'features_before': question['features_before'],
+            'reason': question['reason'],
             'deferred': session['wrong_counts'].get(word['id'], 0) >= 2,
             'last_question': session['position'] == session['total'],
             'model_version': question['model_version'],
-            'history_update': {'before': copy.deepcopy(question['history_before']), 'after': history_after},
+            'spelling_hint': spelling_hint,
+            'pronunciation': pronunciation,
+            'history_update': {
+                'before': copy.deepcopy(question['history_before']),
+                'after': history_after,
+            },
         }
         state['stage'] = 'feedback'
         if session['position'] == session['total']:
             session['completed'] = True
             if session['kind'] == 'diagnostic':
                 state['diagnostic_complete'] = True
+        self._sync_plan_slot_states(state)
 
-    def next_step(self, state):
+    def answer(self, state: dict, question_id: str, answer: str) -> None:
+        session = state['session']
+        question = session['pending'] if session else None
+        if question and question.get('model_version') != MODEL_VERSION:
+            raise TutorError('Question prediction was upgraded. Please reload before answering.')
+        if state['stage'] != 'question' or not question or question['id'] != question_id:
+            raise TutorError('This question has already been submitted or updated.')
+
+        word = self.words[question['word_id']]
+        fmt = question['format']
+
+        if fmt == VISUAL:
+            choice = str(answer or '').strip()
+            opts = question.get('visual_options', [])
+            matched_opt = next(
+                (o for o in opts if o['option_key'] == choice or o['word_id'] == choice),
+                None,
+            )
+            if not matched_opt:
+                raise TutorError('Please choose one of the four visual cards.')
+            correct = int(matched_opt['word_id'] == word['id'])
+            chosen_word = self.words[matched_opt['word_id']]['target_word']
+            self._record_graded_attempt(state, submitted_label=chosen_word, correct=correct)
+            return
+
+        if not isinstance(answer, str) or not answer.strip() or len(answer) > 80:
+            raise TutorError('Please enter a short Spanish word.')
+        grade = evaluate_spanish_text_answer(answer, word)
+        spelling_hint = {'match_kind': grade['match_kind'], 'text': grade['hint']} if grade['hint'] else None
+        self._record_graded_attempt(
+            state,
+            submitted_label=answer.strip(),
+            correct=grade['correct'],
+            spelling_hint=spelling_hint,
+        )
+
+    def answer_speech(self, state: dict, question_id: str, raw_audio_bytes: bytes) -> None:
+        session = state['session']
+        question = session['pending'] if session else None
+        if question and question.get('model_version') != MODEL_VERSION:
+            raise TutorError('Question prediction was upgraded. Please reload before speaking.')
+        if state['stage'] != 'question' or not question or question['id'] != question_id:
+            raise TutorError('This speaking prompt is no longer active.')
+        if question['format'] != SPEAK:
+            raise TutorError('Audio upload is only supported for Speak prompts.')
+        if not raw_audio_bytes or len(raw_audio_bytes) < 64:
+            raise TutorError('No audio captured. Please record a short spoken response.')
+
+        word = self.words[question['word_id']]
+        ref_wav = ROOT / 'web/static/audio_es' / f"{word['id']}.wav"
+        try:
+            scored = self.speech_scorer.score_audio(
+                raw_audio_bytes=raw_audio_bytes,
+                expected_word=word['target_word'],
+                reference_wav_path=ref_wav,
+            )
+        except Exception as exc:
+            raise TutorError(f'Could not decode microphone audio ({exc}). You may retry or type your answer.')
+
+        correct = 1 if scored['passed'] else 0
+        sub_label = f"[Mic: {scored['transcript'] or 'unclear'} ({scored['pronunciation_score']*100:.0f}%)]"
+        self._record_graded_attempt(
+            state,
+            submitted_label=sub_label,
+            correct=correct,
+            pronunciation=scored,
+        )
+
+    def next_step(self, state: dict) -> None:
         if state['stage'] != 'feedback':
-            raise TutorError('Devam etmeden önce mevcut soruyu cevapla.')
+            raise TutorError('Please answer the current prompt before advancing.')
         state['feedback'] = None
         if state['session']['completed']:
             state['stage'] = 'summary'
         else:
-            state['stage'] = 'question'
             self.prepare_question(state)
 
-    def prepare_visual(self, state):
-        if not state['diagnostic_complete'] or state['stage'] == 'question':
-            raise TutorError('Görsel çalışma için önce mevcut çalışmanın cevabını tamamla.')
+    def prepare_visual(self, state: dict) -> None:
+        if not state['diagnostic_complete'] or state['stage'] in ('question', 'intro'):
+            raise TutorError('Finish your active prompt before starting visual discrimination practice.')
         if state.get('visual_task'):
             return
         errors = {a['word_id'] for a in state['attempts'] if not a['correct']}
-        candidates = [self.words[w] for w in VISUAL_WORDS if w in errors and self.words[w]['topic_id'] in state['topics']]
+        candidates = [
+            w for w in self.catalog['words']
+            if w['id'] in errors and w['topic_id'] in state['topics']
+        ]
         if not candidates:
-            raise TutorError('Görsel bankasındaki seçili konu kelimelerinde henüz yanlış kaydın yok.')
+            raise TutorError('You have no missed words in your active topics yet.')
         scores = self.score(state, candidates, TEXT)
-        word = min(candidates,key=lambda w:(scores[w['id']]['p_correct'],w['id']))
-        others = [w for w in VISUAL_WORDS if w != word['id']][:2]
-        options = [word['id']]+others
-        options.sort(key=lambda w: uuid.uuid4().hex)
-        state['visual_task'] = {'id':uuid.uuid4().hex,'word_id':word['id'],'options':options,
-                                'selection_model_version':MODEL_VERSION,'selection_text_p':scores[word['id']]['p_correct']}
+        word = min(candidates, key=lambda w: (scores[w['id']]['p_correct'], w['id']))
+        allowed = {w['id'] for w in self.catalog['words'] if w['topic_id'] in state['topics']}
+        raw_opts = pick_visual_distractors(word['id'], self.vision_bundle, allowed_word_ids=allowed, k=3)
+        state['visual_task'] = {
+            'id': uuid.uuid4().hex,
+            'word_id': word['id'],
+            'options': [o['word_id'] for o in raw_opts],
+            'similarities': {o['word_id']: round(o['cosine_similarity'], 3) for o in raw_opts},
+            'selection_model_version': MODEL_VERSION,
+            'selection_text_p': scores[word['id']]['p_correct'],
+        }
 
-    def answer_visual(self, state, task_id, choice):
+    def answer_visual(self, state: dict, task_id: str, choice: str) -> None:
         task = state.get('visual_task')
         if not task or task['id'] != task_id or choice not in task['options'] or task.get('answered'):
-            raise TutorError('Güncel görsel çalışmayı kullan.')
-        task.update(answered=True,correct=int(choice==task['word_id']))
-        state.setdefault('visual_attempts',[]).append({**task,'choice':choice})
-        queue = state.setdefault('visual_review_queue',[])
+            raise TutorError('Please submit an option from the active visual task.')
+        task.update(answered=True, correct=int(choice == task['word_id']))
+        state.setdefault('visual_attempts', []).append({**task, 'choice': choice})
+        queue = state.setdefault('visual_review_queue', [])
         if task['word_id'] not in queue:
             queue.append(task['word_id'])
 
-    def progress(self, state):
-        attempts = state['attempts']
-        modes = {}
-        for key, mode in [('text', TEXT), ('listen', LISTEN)]:
-            records = [a for a in attempts if a['format'] == mode]
-            modes[key] = {'count': len(records), 'correct': sum(a['correct'] for a in records),
-                          'rate': sum(a['correct'] for a in records)/len(records) if records else None}
-        _, profile_history = self.histories(state)
-        snapshot = profile_snapshot(state['id'], profile_history)
-        profile = {'status': snapshot['status'], 'counts': snapshot['observations_in_window'],
-                   'features': snapshot['features'], 'group': None}
-        if snapshot['features']:
-            frame = pd.DataFrame([snapshot['features']], columns=PROFILE_FEATURES)
-            raw = int(self.kmeans.predict(frame)[0])
-            reference = self.groups[raw]
-            profile['group'] = {'number': reference['display_group'],
-                                'reference_students': reference['students'],
-                                'reference_center': reference['center_original_scale']}
-        chart, correct_so_far = [], 0
-        for index, attempt in enumerate(attempts, 1):
-            correct_so_far += attempt['correct']
-            chart.append({'index': index, 'rate': correct_so_far/index, 'timestamp': attempt['timestamp']})
-        return {'total': len(attempts), 'correct': correct_so_far,
-                'evidence':attempt_summary(attempts,self.words,self.topics),
-                'guidance':pattern_guidance(profile),
-                'rate': correct_so_far/len(attempts) if attempts else None,
-                'modes': modes, 'profile': profile, 'chart': chart,
-                'recent': [{'word': self.words[a['word_id']]['target_word'],
-                            'format': a['format'], 'correct': a['correct'], 'timestamp': a['timestamp']}
-                           for a in attempts[-8:][::-1]]}
+    def progress(self, state: dict) -> dict:
+        if self._is_pilot_state(state):
+            attempts = state['attempts']
+            modes = {}
+            for key, mode in [('text', TEXT), ('listen', LISTEN)]:
+                recs = [a for a in attempts if a['format'] == mode]
+                modes[key] = {
+                    'count': len(recs),
+                    'correct': sum(a['correct'] for a in recs),
+                    'rate': sum(a['correct'] for a in recs) / len(recs) if recs else None,
+                }
+            _, profile_history = self.histories(state)
+            snapshot = profile_snapshot(state['id'], profile_history)
+            profile = {
+                'status': snapshot['status'],
+                'counts': snapshot['observations_in_window'],
+                'features': snapshot['features'],
+                'group': None,
+            }
+            if snapshot['features']:
+                frame = pd.DataFrame([snapshot['features']], columns=PROFILE_FEATURES)
+                raw = int(self.v1_kmeans.predict(frame)[0])
+                ref = self.v1_groups[raw]
+                profile['group'] = {
+                    'number': ref['display_group'],
+                    'reference_students': ref['students'],
+                    'reference_center': ref['center_original_scale'],
+                }
+            chart, correct_so_far = [], 0
+            for idx, att in enumerate(attempts, 1):
+                correct_so_far += att['correct']
+                chart.append({'index': idx, 'rate': correct_so_far / idx, 'timestamp': att['timestamp']})
+            return {
+                'total': len(attempts),
+                'correct': correct_so_far,
+                'evidence': attempt_summary(attempts, self.words, self.topics),
+                'guidance': pattern_guidance(profile),
+                'rate': correct_so_far / len(attempts) if attempts else None,
+                'modes': modes,
+                'profile': profile,
+                'chart': chart,
+                'recent': [
+                    {
+                        'word': self.words[a['word_id']]['target_word'],
+                        'format': a['format'],
+                        'correct': a['correct'],
+                        'timestamp': a['timestamp'],
+                    }
+                    for a in attempts[-8:][::-1]
+                ],
+            }
 
-    def payload(self, state):
+        attempts = state.get('attempts', [])
+        modes = {}
+        for key, mode in [('text', TEXT), ('listen', LISTEN), ('speak', SPEAK), ('visual', VISUAL)]:
+            recs = [a for a in attempts if a['format'] == mode]
+            modes[key] = {
+                'count': len(recs),
+                'correct': sum(a['correct'] for a in recs),
+                'rate': sum(a['correct'] for a in recs) / len(recs) if recs else None,
+            }
+
+        _, profile_history = self.histories(state)
+        profile = score_unsupervised_profile(profile_history, self.unsupervised_bundle)
+        # Expose reference_center key consistently for UI and pattern_guidance compatibility
+        profile['group']['reference_center'] = profile['group']['center_original']
+        profile['group']['reference_snapshots'] = profile['group']['snapshot_count']
+        next_round_preview = compute_round_plan(
+            profile=profile,
+            priors=self.unsupervised_bundle['priors'],
+            has_visual_queue=bool(state.get('visual_review_queue')),
+        )
+
+        chart, correct_so_far = [], 0
+        for idx, att in enumerate(attempts, 1):
+            correct_so_far += att['correct']
+            chart.append({'index': idx, 'rate': correct_so_far / idx, 'timestamp': att['timestamp']})
+
+        return {
+            'total': len(attempts),
+            'correct': correct_so_far,
+            'rate': correct_so_far / len(attempts) if attempts else None,
+            'modes': modes,
+            'profile': profile,
+            'next_round_preview': next_round_preview,
+            'evidence': attempt_summary(attempts, self.words, self.topics),
+            'guidance': pattern_guidance(profile),
+            'chart': chart,
+            'recent': [
+                {
+                    'word': self.words[a['word_id']]['target_word'],
+                    'english': self.words[a['word_id']].get('english', ''),
+                    'format': a['format'],
+                    'correct': a['correct'],
+                    'timestamp': a['timestamp'],
+                    'time_simulated': bool(a.get('time_simulated')),
+                }
+                for a in attempts[-8:][::-1]
+            ],
+        }
+
+    def payload(self, state: dict) -> dict:
         session = state['session']
         public_session = {key: session[key] for key in ('id', 'kind', 'round_number', 'position', 'total', 'completed')}
         results = [a for a in state['attempts'] if a['session_id'] == session['id']]
         public_session['correct'] = sum(a['correct'] for a in results)
         public_session['categories'] = dict(Counter(a['category'] for a in results))
-        public_session['wrong_words'] = list(dict.fromkeys(self.words[a['word_id']]['target_word'] for a in results if not a['correct']))
+        public_session['wrong_words'] = list(
+            dict.fromkeys(self.words[a['word_id']]['target_word'] for a in results if not a['correct'])
+        )
+        public_session['round_plan'] = copy.deepcopy(session.get('round_plan'))
+
         question = None
         if session['pending']:
             q = session['pending']
             word = self.words[q['word_id']]
-            question = {'id': q['id'], 'mode': q['format'], 'category': q['category'],
-                        'topic': self.topics[word['topic_id']]['title'],
-                        'prompt': word['turkish'] if q['format'] == TEXT else None,
-                        'audio': self.audio_url(word['id']) if q['format'] == LISTEN else None,
-                        'prediction': {'p_correct': q['p_correct_before'], 'model_version': q['model_version'],
-                                       'history': copy.deepcopy(q['history_before'])}}
-            question['letter_hint'] = {'first': word['target_word'][0], 'length': len(word['target_word'])} if q['format'] == TEXT else None
-            if session['kind'] == 'diagnostic':
-                question['prediction'] = None
+            mode = q['format']
+            prompt_en = word.get('english', word.get('turkish', word['target_word']))
+            question = {
+                'id': q['id'],
+                'mode': mode,
+                'category': q['category'],
+                'topic': self.topics[word['topic_id']]['title'],
+                'prompt': prompt_en if mode in (TEXT, VISUAL) else None,
+                'audio': self.audio_url(word['id']) if mode in (LISTEN, SPEAK) else None,
+                'visual_options': (
+                    [
+                        {'option_key': o['option_key'], 'image': o['image'], 'cosine_similarity': o['cosine_similarity']}
+                        for o in q.get('visual_options', [])
+                    ]
+                    if mode == VISUAL
+                    else None
+                ),
+                'prediction': (
+                    None
+                    if session['kind'] == 'diagnostic'
+                    else {
+                        'p_correct': q['p_correct_before'],
+                        'model_version': q['model_version'],
+                        'half_life_days': q.get('half_life_days'),
+                        'half_life_label': q.get('half_life_label'),
+                        'dt_days': q.get('dt_days'),
+                        'dt_label': q.get('dt_label'),
+                        'prev_outcome': q.get('prev_outcome'),
+                        'ref_difficulty': q.get('ref_difficulty'),
+                        'utility': copy.deepcopy(q.get('utility')),
+                        'das3h_trace': copy.deepcopy(q.get('das3h_trace')),
+                        'history': copy.deepcopy(q['history_before']),
+                        'reason': q['reason'],
+                    }
+                ),
+                'letter_hint': (
+                    {'first': word['target_word'][0], 'length': len(word['target_word'])}
+                    if mode == TEXT
+                    else None
+                ),
+            }
+            if mode == SPEAK:
+                question['speak_target'] = {
+                    'spanish': word['target_word'],
+                    'article': word.get('article', ''),
+                    'english': prompt_en,
+                    'image': self.visual_url(word['id']),
+                }
+
         feedback = copy.deepcopy(state['feedback'])
         if feedback:
-            feedback['audio'] = self.audio_url(feedback['expected'])
+            word_obj = self._v2_words.get(feedback['expected']) or self.words.get(feedback['expected'])
+            if word_obj:
+                feedback['audio'] = self.audio_url(word_obj['id'])
             feedback.setdefault('model_version', LEGACY_MODEL_VERSION)
             if session['kind'] == 'diagnostic':
                 feedback['p_correct_before'] = None
+
         visual = None
         task = state.get('visual_task')
         if task:
-            visual = {'id':task['id'],'image':'/pilot-image/'+self.audio_keys[task['word_id']]+'.svg',
-                      'options':task['options'],'answered':task.get('answered',False),
-                      'reason':'Yanlış kaydı olan uygun kelimeler, metin tekrarı için model tahminine göre sıralandı. Görsel soru için olasılık hesaplanmaz.'}
+            target_w = self.words[task['word_id']]
+            visual = {
+                'id': task['id'],
+                'prompt': target_w.get('english', target_w['target_word']),
+                'image': self.visual_url(task['word_id']),
+                'options': [
+                    {
+                        'id': opt_id,
+                        'image': self.visual_url(opt_id),
+                        'cosine_similarity': task.get('similarities', {}).get(opt_id),
+                    }
+                    for opt_id in task['options']
+                ],
+                'answered': task.get('answered', False),
+                'reason': 'CV Cosine k-NN selected visually similar distractors. Visual card adds +0.35 Review Queue priority.',
+            }
             if task.get('answered'):
-                visual.update(correct=task['correct'],expected=task['word_id'],example=self.words[task['word_id']]['example'])
-        return {'learner': {'id': state['id'], 'name': state['name'], 'topics': state['topics']},
-                'visual':visual,
-                'model': {'version': MODEL_VERSION, 'raw_features': len(ACTIVE_FEATURES)},
-                'notice': state.get('model_update_notice'),
-                'stage': state['stage'], 'diagnostic_complete': state['diagnostic_complete'],
-                'session': public_session, 'question': question,
-                'feedback': feedback, 'progress': self.progress(state)}
+                visual.update(
+                    correct=task['correct'],
+                    expected=task['word_id'],
+                    target_word=target_w['target_word'],
+                    example=target_w.get('example_es', ''),
+                )
+
+        return {
+            'learner': {
+                'id': state['id'],
+                'name': state['name'],
+                'topics': state['topics'],
+                'demo_time_offset_days': float(state.get('demo_time_offset_days', 0.0)),
+            },
+            'intro_card': copy.deepcopy(state.get('intro_card')) if state.get('stage') == 'intro' else None,
+            'visual': visual,
+            'model': {
+                'version': MODEL_VERSION,
+                'raw_features': len(ACTIVE_FEATURES),
+                'profile_dims': len(PROFILE_DIMS),
+                'models': ['hist_gradient_boosting', 'extended_hlr', 'kmeans_3', 'gmm', 'pca', 'isolation_forest'],
+            },
+            'notice': state.get('model_update_notice'),
+            'stage': state['stage'],
+            'diagnostic_complete': state['diagnostic_complete'],
+            'session': public_session,
+            'question': question,
+            'feedback': feedback,
+            'progress': self.progress(state),
+        }

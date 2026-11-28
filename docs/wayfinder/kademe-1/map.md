@@ -32,12 +32,12 @@ Freeze the delivered Midterm state locally under git tag `v1-midterm` and build 
 - [Build 100-word Spanish audio, illustrations, CV visual embeddings, and offline speech scoring](issues/10-multimodal-assets-audio-vision.md): Generated `100/100` 16kHz Spanish WAVs (`es-ES-ElviraNeural`), `100/100` text-free SVG visuals, `359`-dim CV descriptors + Cosine k-NN `vision_embeddings_100.joblib`, and offline `faster-whisper tiny` + `MFCC-DTW` `SpeechScorer` (`4/4` unit tests passing).
 - [Train and benchmark 7 supervised models and 7 unsupervised methods on slam_es_en_500](issues/11-train-7-supervised-and-7-unsupervised.md): Trained & benchmarked 7 supervised (`hist_gbdt` winner: `strict30 log_loss=0.36439`, `DEV log_loss=0.40259`, `5.83 ms` batch-100, `0` Δt monotonicity violations) and 7 unsupervised methods on `1,901` `TRAIN` snapshots (`K-Means k=3`, `seed_ARI=0.9721`, `boot_ARI=0.7896`), keeping `test_opened=false` and frozen v1 SHA-256 unchanged (`7/7` tests passing).
 - [Generate high-resolution SVG and PNG architecture, requirements, and ML comparison diagrams](issues/12-generate-v2-architecture-and-ml-diagrams.md): Rendered and visually verified all 5 SVG+220DPI PNG diagrams + `diagrams_manifest.json` (`1/1` test passing, `MLR-08` verified).
+- [Implement 4-modality EN->ES Adaptive ITS engine, Variant B English UI, demo time-warp, and tests](issues/13-implement-multimodal-its-engine-and-ui.md): Integrated `adaptive_policy.py`, 4-modality `TutorEngine` v2, Whisper/DTW & CV Flask routes, Variant B English SPA, isolated Time Simulation, and Pilot isolation (`71/71` repository tests passing, `src/pilot.py` untouched).
 
 ## Execution roadmap
 
 Remaining open multimodal `EN -> ES` execution sequence:
 
-- [Implement 4-modality EN->ES Adaptive ITS engine, Variant B English UI, demo time-warp, and tests](issues/13-implement-multimodal-its-engine-and-ui.md) (`task`)
 - [Run single-shot blind TEST verification on slam_es_en_500 and finalize Kademe 1 report](issues/14-blind-test-verification-and-final-report.md) (`task`)
 
 ## Out of scope

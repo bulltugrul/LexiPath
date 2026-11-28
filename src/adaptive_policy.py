@@ -1,0 +1,325 @@
+"""Adaptive multimodal policy for EN->ES Intelligent Tutoring System (v2).
+
+Implements:
+- 4-modality dispatch (reverse_translate, listen, speak, visual),
+- Confidence-blended softmax allocation over cluster centroids & 6D profiles,
+- Continuous Learning Zone (p*=0.70) U_new / asymmetric U_rev(p, dt) + forgetting urgency,
+- +0.35 CV visual_review_queue priority bonus & minimal UX guards,
+- Spanish diacritic-folding & Levenshtein<=1 non-punitive spelling coaching,
+- CV Cosine k-NN Visual Distractor selection & plain-English dt formatting.
+"""
+from __future__ import annotations
+
+import math
+import uuid
+
+from speech_scoring import levenshtein_distance, normalize_spanish_text, strip_spanish_article
+
+TEXT = 'reverse_translate'
+LISTEN = 'listen'
+SPEAK = 'speak'
+VISUAL = 'visual'
+ALL_MODALITIES = (TEXT, LISTEN, SPEAK, VISUAL)
+
+
+def evaluate_spanish_text_answer(submitted: str, word: dict) -> dict:
+    """Grade typed Spanish answer with accent-folding and 1-letter typo coaching."""
+    raw_sub = submitted.strip().lower().strip('.,!?;:"\'¡¿ ')
+    target_word = str(word['target_word']).strip()
+    article = str(word.get('article') or '').strip()
+    raw_target = target_word.lower()
+    raw_with_article = f'{article} {raw_target}'.strip().lower() if article else raw_target
+
+    if raw_sub == raw_target or (article and raw_sub == raw_with_article):
+        return {
+            'correct': 1,
+            'match_kind': 'exact',
+            'hint': None,
+        }
+
+    norm_sub = strip_spanish_article(submitted)
+    norm_sub_full = normalize_spanish_text(submitted)
+    norm_target = normalize_spanish_text(target_word)
+
+    if norm_sub == norm_target or norm_sub_full == norm_target:
+        return {
+            'correct': 1,
+            'match_kind': 'accent_hint',
+            'hint': f'Accepted! Notice the exact Spanish accent spelling: "{target_word}".',
+        }
+
+    if len(norm_target) >= 4 and (
+        levenshtein_distance(norm_sub, norm_target) == 1
+        or levenshtein_distance(norm_sub_full, norm_target) == 1
+    ):
+        return {
+            'correct': 0,
+            'match_kind': 'close_typo',
+            'hint': f'Very close spelling (off by 1 letter). Expected "{target_word}".',
+        }
+
+    return {
+        'correct': 0,
+        'match_kind': 'incorrect',
+        'hint': None,
+    }
+
+
+def format_dt_label(dt_days: float | None) -> str:
+    """Convert elapsed time in days to human-readable English context."""
+    if dt_days is None:
+        return 'First encounter'
+    dt = max(0.0, float(dt_days))
+    mins = dt * 1440.0
+    if mins < 1.0:
+        return 'Just now'
+    if mins < 60.0:
+        return f'{int(round(mins))} min ago'
+    hours = dt * 24.0
+    if hours < 24.0:
+        return f'{hours:.1f} hours ago'
+    return f'{dt:.1f} days ago'
+
+
+def format_half_life_label(half_life_days: float | None) -> str:
+    """Format Extended HLR predicted half-life h in plain English."""
+    if half_life_days is None:
+        return 'Baseline'
+    h = max(0.0, float(half_life_days))
+    hours = h * 24.0
+    if hours < 1.0:
+        return f'{int(round(h * 1440.0))} min'
+    if hours < 36.0:
+        return f'{hours:.1f} hours'
+    return f'{h:.1f} days'
+
+
+def build_diagnostic_plan(catalog: dict, selected_topics: list[str]) -> list[dict]:
+    """Build deterministic 12-question baseline across selected topics (alternating Text/Listen)."""
+    by_topic = {
+        tid: [w for w in catalog['words'] if w['topic_id'] == tid]
+        for tid in selected_topics
+    }
+    plan = []
+    cursors = {tid: 0 for tid in selected_topics}
+    t_idx = 0
+    while len(plan) < 12:
+        tid = selected_topics[t_idx % len(selected_topics)]
+        words_in_topic = by_topic[tid]
+        pos = cursors[tid]
+        if pos < len(words_in_topic):
+            mode = TEXT if len(plan) % 2 == 0 else LISTEN
+            plan.append({'word_id': words_in_topic[pos]['id'], 'format': mode})
+            cursors[tid] += 1
+        t_idx += 1
+        if t_idx > 120:
+            break
+    return plan
+
+
+def _sigmoid(x: float) -> float:
+    x_c = max(-20.0, min(20.0, float(x)))
+    return 1.0 / (1.0 + math.exp(-x_c))
+
+
+def _interleave(count_a: int, label_a: str, count_b: int, label_b: str) -> list[str]:
+    total = count_a + count_b
+    out = []
+    rem_a, rem_b = count_a, count_b
+    acc_a, acc_b = 0, 0
+    for _ in range(total):
+        acc_a += count_a
+        acc_b += count_b
+        if rem_a > 0 and (rem_b == 0 or acc_a >= acc_b):
+            out.append(label_a)
+            rem_a -= 1
+            acc_a -= total
+        else:
+            out.append(label_b)
+            rem_b -= 1
+            acc_b -= total
+    return out
+
+
+def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = False) -> dict:
+    """Compute confidence-blended 6-slot multimodal Practice Round composition."""
+    conf = float(profile.get('confidence', 0.0))
+    shrunk = profile['shrunk']
+    group_info = profile.get('group') or {}
+    c_group = group_info.get('center_original') or priors
+
+    v = {
+        dim: (1.0 - 0.5 * conf) * float(c_group[dim]) + (0.5 * conf) * float(shrunk[dim])
+        for dim in priors
+    }
+
+    # Dynamic Text vs Listen across 4 core slots (+ 1 Speak + 1 Visual = 6 total)
+    p_text_raw = _sigmoid(6.0 * (v['listen_accuracy'] - v['text_accuracy']))
+    p_text = (1.0 - conf) * 0.5 + conf * p_text_raw
+    n_text = max(1, min(3, int(round(4.0 * p_text))))
+    n_listen = 4 - n_text
+    n_speak = 1
+    n_visual = 1
+
+    # Population-prior-centered dynamic Review vs New across all 6 slots
+    ready_v = 0.45 * v['temporal_retention'] + 0.35 * v['hard_word_accuracy'] + 0.20 * v['session_stability']
+    ready_mu = (
+        0.45 * float(priors['temporal_retention'])
+        + 0.35 * float(priors['hard_word_accuracy'])
+        + 0.20 * float(priors['session_stability'])
+    )
+    s_rev = (ready_mu - ready_v) + 0.35 * max(0.0, v['repeat_improvement'] - float(priors['repeat_improvement']))
+    p_rev_raw = _sigmoid(12.0 * s_rev)
+    p_rev = (1.0 - conf) * 0.5 + conf * p_rev_raw
+    n_review = max(1, min(5, int(round(6.0 * p_rev))))
+    n_new = 6 - n_review
+
+    # Interleave core Text & Listen formats into indices [0, 1, 3, 5]; place Speak at 2 and Visual at 4
+    core_formats = _interleave(n_text, TEXT, n_listen, LISTEN)
+    formats = [core_formats[0], core_formats[1], SPEAK, core_formats[2], VISUAL, core_formats[3]]
+
+    if has_visual_queue:
+        tail_cats = _interleave(max(0, n_review - 1), 'review', n_new, 'new')
+        categories = ['review'] + tail_cats
+    else:
+        categories = _interleave(n_review, 'review', n_new, 'new')
+
+    slots = [
+        {
+            'position': idx + 1,
+            'format': fmt,
+            'category': cat,
+            'state': 'now' if idx == 0 else 'todo',
+        }
+        for idx, (fmt, cat) in enumerate(zip(formats, categories))
+    ]
+
+    mod_driver = (
+        f"Listening ({v['listen_accuracy']*100:.0f}%) trails Writing ({v['text_accuracy']*100:.0f}%), adding extra Listening focus"
+        if n_listen > n_text
+        else (
+            f"Writing ({v['text_accuracy']*100:.0f}%) trails Listening ({v['listen_accuracy']*100:.0f}%), adding extra Writing focus"
+            if n_text > n_listen
+            else 'Writing and Listening are balanced'
+        )
+    )
+    rev_driver = (
+        f'readiness ({ready_v*100:.0f}% vs {ready_mu*100:.0f}% prior) prioritizes Review reinforcement'
+        if n_review > n_new
+        else (
+            f'strong retention readiness ({ready_v*100:.0f}%) unlocks extra New Spanish words'
+            if n_new > n_review
+            else f'balanced {n_review} Review / {n_new} New pacing'
+        )
+    )
+    rationale = (
+        f"Profile Confidence {conf*100:.0f}% (Provisional Group: {group_info.get('title', 'Unassigned')}): "
+        f"{mod_driver}; {rev_driver}. Includes 1 Speak and 1 Visual card."
+    )
+
+    return {
+        'text': n_text,
+        'listen': n_listen,
+        'speak': n_speak,
+        'visual': n_visual,
+        'review': n_review,
+        'new': n_new,
+        'p_text': round(p_text, 4),
+        'p_review': round(p_rev, 4),
+        'confidence': round(conf, 4),
+        'readiness': round(ready_v, 4),
+        'readiness_prior': round(ready_mu, 4),
+        'slots': slots,
+        'rationale': rationale,
+    }
+
+
+def compute_word_utility(
+    p_correct: float,
+    category: str,
+    dt_days: float | None,
+    half_life_days: float | None = None,
+    in_visual_queue: bool = False,
+) -> dict:
+    """Compute Learning Zone utility U_new(p*=0.70) or asymmetric U_rev(p, dt) + urgency."""
+    p = max(1e-6, min(1.0 - 1e-6, float(p_correct)))
+    if category == 'new':
+        lz = math.exp(-((p - 0.70) ** 2) / (2.0 * (0.20 ** 2)))
+        return {
+            'total': float(lz),
+            'learning_zone': float(lz),
+            'repair_need': 0.0,
+            'urgency_bonus': 0.0,
+            'visual_bonus': 0.0,
+        }
+
+    sigma = 0.14 if p > 0.70 else 0.45
+    lz = math.exp(-((p - 0.70) ** 2) / (2.0 * (sigma ** 2)))
+    repair = 1.0 - p
+    dt = max(0.0, float(dt_days)) if dt_days is not None else 0.0
+    # Combine elapsed time urgency with Extended HLR decay urgency
+    dt_urg = min(1.0, math.log1p(dt) / math.log1p(14.0))
+    if half_life_days is not None and half_life_days > 0:
+        hl_urg = min(1.0, dt / max(0.1, float(half_life_days) * 2.0))
+        urgency = max(dt_urg, 0.5 * dt_urg + 0.5 * hl_urg)
+    else:
+        urgency = dt_urg
+
+    visual_bonus = 0.35 if in_visual_queue else 0.0
+    total = 0.55 * lz + 0.25 * repair + 0.20 * urgency + visual_bonus
+    return {
+        'total': float(total),
+        'learning_zone': float(lz),
+        'repair_need': float(repair),
+        'urgency_bonus': float(urgency),
+        'visual_bonus': float(visual_bonus),
+    }
+
+
+def pick_visual_distractors(
+    word_id: str,
+    vision_bundle: dict,
+    allowed_word_ids: set[str] | None = None,
+    k: int = 3,
+) -> list[dict]:
+    """Select top-k hard-negative Cosine k-NN neighbors for a target visual card."""
+    nb_entry = vision_bundle['neighbors'].get(word_id, {})
+    chosen = []
+    seen = {word_id}
+
+    for tier in ('same_topic', 'global'):
+        for item in nb_entry.get(tier, []):
+            cand_id = item['word_id']
+            if cand_id in seen:
+                continue
+            if allowed_word_ids is not None and cand_id not in allowed_word_ids:
+                continue
+            chosen.append({
+                'word_id': cand_id,
+                'cosine_similarity': float(item['cosine_similarity']),
+                'source': tier,
+            })
+            seen.add(cand_id)
+            if len(chosen) >= k:
+                break
+        if len(chosen) >= k:
+            break
+
+    # Fallback across all topic neighbors ignoring topic filter if selected topic has <4 words
+    if len(chosen) < k:
+        for item in nb_entry.get('global', []):
+            cand_id = item['word_id']
+            if cand_id in seen:
+                continue
+            chosen.append({
+                'word_id': cand_id,
+                'cosine_similarity': float(item['cosine_similarity']),
+                'source': 'global_fallback',
+            })
+            seen.add(cand_id)
+            if len(chosen) >= k:
+                break
+
+    options = [{'word_id': word_id, 'cosine_similarity': 1.0, 'source': 'target'}] + chosen[:k]
+    options.sort(key=lambda item: uuid.uuid5(uuid.NAMESPACE_DNS, f'{word_id}:{item["word_id"]}').hex)
+    return options

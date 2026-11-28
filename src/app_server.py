@@ -1,33 +1,40 @@
-"""Yerel prototip: .venv/Scripts/python.exe src/app_server.py"""
-from pathlib import Path
+"""Local offline Flask application server for LexiPath v2 (EN->ES) and isolated Pilot routes."""
+from __future__ import annotations
+
 import argparse
 import json
 import os
+from pathlib import Path
 
 from flask import Flask, jsonify, request, send_from_directory
 
-from tutor_engine import ROOT, TutorEngine, TutorError, MODEL_VERSION, ACTIVE_FEATURES, VISUAL_WORDS
-from tutor_store import LocalStore
+from adaptive_policy import ALL_MODALITIES
 from pilot import Pilot
+from temporal_features import MODEL_VERSION
+from tutor_engine import ACTIVE_FEATURES, ROOT, TutorEngine, TutorError, VISUAL_WORDS
+from tutor_store import LocalStore
 
 
 def create_app(db_path=None):
     app = Flask(__name__, static_folder=str(ROOT / 'web/static'), static_url_path='/static')
     app.json.ensure_ascii = False
-    app.config['MAX_CONTENT_LENGTH'] = 100_000
+    app.config['MAX_CONTENT_LENGTH'] = 6 * 1024 * 1024  # 6 MB for microphone audio uploads
     engine = TutorEngine()
-    store = LocalStore(db_path or os.environ.get('TUTOR_DB', ROOT / 'data/prototype/PROTOTYPE_students.sqlite3'), upgrade=engine.upgrade_state)
+    store = LocalStore(
+        db_path or os.environ.get('TUTOR_DB', ROOT / 'data/prototype/PROTOTYPE_students.sqlite3'),
+        upgrade=engine.upgrade_state,
+    )
     app.extensions['tutor_engine'] = engine
     app.extensions['tutor_store'] = store
     pilot = Pilot(engine)
-    pilot_store = LocalStore(store.path.with_name(store.path.stem + '_pilot.sqlite3'),upgrade=pilot.upgrade)
+    pilot_store = LocalStore(store.path.with_name(store.path.stem + '_pilot.sqlite3'), upgrade=pilot.upgrade)
     app.extensions['pilot'] = pilot
     app.extensions['pilot_store'] = pilot_store
 
     def body():
         value = request.get_json(silent=True)
         if not isinstance(value, dict):
-            raise TutorError('Geçerli bir istek gönderilemedi.')
+            raise TutorError('Invalid JSON request payload.')
         return value
 
     @app.get('/')
@@ -36,51 +43,82 @@ def create_app(db_path=None):
 
     @app.get('/api/health')
     def health():
-        return jsonify({'status': 'ready', 'local_only': True, 'models': ['logistic_regression', 'kmeans'],
-                        'words': len(engine.words), 'logistic_version': MODEL_VERSION, 'raw_features': len(ACTIVE_FEATURES),
-                        'pilot':True,'pilot_common_control_version':1})
+        return jsonify({
+            'status': 'ready',
+            'local_only': True,
+            'language_pair': 'en_to_es',
+            'models': [
+                'hist_gradient_boosting',
+                'extended_hlr',
+                'kmeans_6d',
+                'gmm',
+                'pca',
+                'isolation_forest',
+                'faster_whisper_mfcc_dtw',
+                'cv_cosine_knn',
+            ],
+            'modalities': list(ALL_MODALITIES),
+            'words': len(engine.words),
+            'topics': len(engine.topics),
+            'model_version': MODEL_VERSION,
+            'logistic_version': MODEL_VERSION,
+            'raw_features': len(ACTIVE_FEATURES),
+            'pilot': True,
+            'pilot_common_control_version': 1,
+        })
+
+    # -----------------------------------------------------------------------
+    # Isolated Legacy /pilot routes (untouched for NFR-05 & existing 29 tests)
+    # -----------------------------------------------------------------------
 
     @app.get('/pilot')
     def pilot_page():
-        return send_from_directory(ROOT/'web','pilot.html')
+        return send_from_directory(ROOT / 'web', 'pilot.html')
 
     @app.get('/pilot-image/<key>.svg')
     def pilot_image(key):
-        word=engine.audio_words.get(key)
+        word = engine.audio_words.get(key)
         if word not in VISUAL_WORDS:
-            return jsonify({'error':'Görsel bulunamadı.'}),404
-        return send_from_directory(ROOT/'web/static/visual',word+'.svg')
+            return jsonify({'error': 'Visual not found.'}), 404
+        return send_from_directory(ROOT / 'web/static/visual', word + '.svg')
 
     @app.post('/api/pilot')
     def pilot_create():
-        state=pilot.new(body().get('name','Pilot öğrenci'))
+        state = pilot.new(body().get('name', 'Pilot learner'))
         pilot_store.create(state)
-        return jsonify(pilot.payload(state)),201
+        return jsonify(pilot.payload(state)), 201
 
     @app.get('/api/pilot/<pilot_id>')
     def pilot_get(pilot_id):
         return jsonify(pilot.payload(pilot_store.get(pilot_id)))
 
     @app.post('/api/pilot/<pilot_id>/<action>')
-    def pilot_action(pilot_id,action):
-        data=body()
-        actions={'answer':lambda s:pilot.answer(s,data.get('task_id'),data.get('answer')),
-                 'teach':lambda s:pilot.teach(s,data.get('task_id')),
-                 'delayed':pilot.delayed,'retry':pilot.retry,'extra-check':pilot.extra_check,
-                 'support-next':lambda s:pilot.continue_support(s,data.get('task_id'))}
+    def pilot_action(pilot_id, action):
+        data = body()
+        actions = {
+            'answer': lambda s: pilot.answer(s, data.get('task_id'), data.get('answer')),
+            'teach': lambda s: pilot.teach(s, data.get('task_id')),
+            'delayed': pilot.delayed,
+            'retry': pilot.retry,
+            'extra-check': pilot.extra_check,
+            'support-next': lambda s: pilot.continue_support(s, data.get('task_id')),
+        }
         if action not in actions:
-            raise TutorError('Geçersiz pilot işlemi.')
-        return jsonify(pilot.payload(pilot_store.change(pilot_id,actions[action])))
+            raise TutorError('Invalid pilot action.')
+        return jsonify(pilot.payload(pilot_store.change(pilot_id, actions[action])))
 
     @app.get('/api/pilot/<pilot_id>/export')
     def pilot_export(pilot_id):
-        # Kontrol bloğu tamamlanmadan dışa aktarım üzerinden cevaplara erişilmez.
-        state=pilot_store.get(pilot_id)
-        if state['stage'] not in ['waiting','complete','support_required']:
-            raise TutorError('Kayıt çıktısı kontrol bloğu tamamlandıktan sonra açılır.')
-        response=app.response_class(json.dumps(state,ensure_ascii=False,indent=2),mimetype='application/json')
-        response.headers['Content-Disposition']='attachment; filename=pilot_kayitlari.json'
+        state = pilot_store.get(pilot_id)
+        if state['stage'] not in ['waiting', 'complete', 'support_required']:
+            raise TutorError('Export opens after control block completion.')
+        response = app.response_class(json.dumps(state, ensure_ascii=False, indent=2), mimetype='application/json')
+        response.headers['Content-Disposition'] = 'attachment; filename=pilot_records.json'
         return response
+
+    # -----------------------------------------------------------------------
+    # Main v2 EN->ES Catalog, Media & Learner Routes
+    # -----------------------------------------------------------------------
 
     @app.get('/api/catalog')
     def catalog():
@@ -90,8 +128,17 @@ def create_app(db_path=None):
     def audio(asset_key):
         word_id = engine.audio_words.get(asset_key)
         if not word_id:
-            return jsonify({'error': 'Ses kaydı bulunamadı.'}), 404
-        return send_from_directory(ROOT / 'web/static/audio', word_id + '.wav')
+            return jsonify({'error': 'Audio asset not found.'}), 404
+        if word_id in engine.v2_word_ids:
+            return send_from_directory(ROOT / 'web/static/audio_es', f'{word_id}.wav')
+        return send_from_directory(ROOT / 'web/static/audio', f'{word_id}.wav')
+
+    @app.get('/visual-es/<asset_key>.svg')
+    def visual_es(asset_key):
+        word_id = engine.audio_words.get(asset_key)
+        if word_id not in engine.v2_word_ids:
+            return jsonify({'error': 'Visual illustration not found.'}), 404
+        return send_from_directory(ROOT / 'web/static/visual_es', f'{word_id}.svg')
 
     @app.get('/api/learners')
     def learners():
@@ -101,9 +148,9 @@ def create_app(db_path=None):
     def create_learner():
         data = body()
         if not isinstance(data.get('topics'), list) or not all(isinstance(t, str) for t in data['topics']):
-            raise TutorError('İlgi alanlarını seçmelisin.')
+            raise TutorError('Please choose at least one topic.')
         if not isinstance(data.get('name', ''), str):
-            raise TutorError('Ad alanı metin olmalı.')
+            raise TutorError('Learner name must be a text string.')
         state = engine.new_learner(data.get('name'), data['topics'])
         store.create(state)
         return jsonify(engine.payload(state)), 201
@@ -112,10 +159,35 @@ def create_app(db_path=None):
     def learner(learner_id):
         return jsonify(engine.payload(store.get(learner_id)))
 
+    @app.post('/api/learners/<learner_id>/intro-done')
+    def intro_done(learner_id):
+        data = request.get_json(silent=True) or {}
+        state = store.change(learner_id, lambda s: engine.complete_intro(s, data.get('question_id')))
+        return jsonify(engine.payload(state))
+
     @app.post('/api/learners/<learner_id>/answer')
     def answer(learner_id):
         data = body()
         state = store.change(learner_id, lambda s: engine.answer(s, data.get('question_id'), data.get('answer')))
+        return jsonify(engine.payload(state))
+
+    @app.post('/api/learners/<learner_id>/speak')
+    def speak_answer(learner_id):
+        upload = request.files.get('audio')
+        question_id = request.form.get('question_id', '').strip()
+        if not upload or not question_id:
+            raise TutorError('Provide both recorded audio file and question_id.')
+        raw_bytes = upload.read()
+        state = store.change(learner_id, lambda s: engine.answer_speech(s, question_id, raw_bytes))
+        return jsonify(engine.payload(state))
+
+    @app.post('/api/learners/<learner_id>/demo-time')
+    def demo_time_warp(learner_id):
+        data = body()
+        state = store.change(
+            learner_id,
+            lambda s: engine.warp_time(s, delta_days=data.get('delta_days'), reset=bool(data.get('reset', False))),
+        )
         return jsonify(engine.payload(state))
 
     @app.post('/api/learners/<learner_id>/next')
@@ -130,8 +202,11 @@ def create_app(db_path=None):
     @app.get('/api/learners/<learner_id>/export')
     def export(learner_id):
         state = store.get(learner_id)
-        response = app.response_class(json.dumps({'prototype': True, 'learner': state}, ensure_ascii=False, indent=2), mimetype='application/json')
-        response.headers['Content-Disposition'] = 'attachment; filename=ogrenci_kaydi.json'
+        response = app.response_class(
+            json.dumps({'lexipath_v2': True, 'learner': state}, ensure_ascii=False, indent=2),
+            mimetype='application/json',
+        )
+        response.headers['Content-Disposition'] = 'attachment; filename=learner_export.json'
         return response
 
     @app.post('/api/learners/<learner_id>/visual')
@@ -142,20 +217,79 @@ def create_app(db_path=None):
     @app.post('/api/learners/<learner_id>/visual-answer')
     def visual_answer(learner_id):
         data = body()
-        state = store.change(learner_id, lambda s:engine.answer_visual(s,data.get('task_id'),data.get('choice')))
+        state = store.change(learner_id, lambda s: engine.answer_visual(s, data.get('task_id'), data.get('choice')))
         return jsonify(engine.payload(state))
 
     @app.get('/api/system')
     def system():
-        return jsonify({'decisions': json.loads((ROOT / 'project_decisions.json').read_text(encoding='utf-8')),
-                        'diagram': '/diagrams/ml_blok_diyagrami.svg', 'flow': '/diagrams/ogrenci_akisi.svg',
-                        'input_fields': ACTIVE_FEATURES, 'logistic_version': MODEL_VERSION})
+        sup_bench = json.loads((ROOT / 'outputs/v2_models/supervised_benchmark_v2.json').read_text(encoding='utf-8'))
+        uns_bench = json.loads((ROOT / 'outputs/v2_models/unsupervised_benchmark_v2.json').read_text(encoding='utf-8'))
+        manifest = json.loads((ROOT / 'outputs/v2_diagrams/diagrams_manifest.json').read_text(encoding='utf-8'))
+        audit = json.loads((ROOT / 'outputs/v2_models/training_audit_v2.json').read_text(encoding='utf-8'))
+        return jsonify({
+            'model_version': MODEL_VERSION,
+            'language_pair': 'en_to_es',
+            'words': len(engine.words),
+            'topics': len(engine.topics),
+            'input_fields': ACTIVE_FEATURES,
+            'supervised_summary': {
+                'model_order': sup_bench['model_order'],
+                'display_names': sup_bench['display_names'],
+                'strict30_metrics': {
+                    k: {
+                        'log_loss': v['log_loss'],
+                        'roc_auc': v['roc_auc_correct_positive'],
+                        'pr_auc_error': v['pr_auc_error'],
+                        'ece10': v['calibration_gap_equal_width_10'],
+                    }
+                    for k, v in sup_bench['strict30_metrics'].items()
+                },
+                'dev_metrics': {
+                    k: {
+                        'log_loss': v['log_loss'],
+                        'roc_auc': v['roc_auc_correct_positive'],
+                        'pr_auc_error': v['pr_auc_error'],
+                        'error_f1': v['error_f1_at_0_5'],
+                        'ece10': v['calibration_gap_equal_width_10'],
+                    }
+                    for k, v in sup_bench['dev_metrics'].items()
+                },
+                'latency_ms': {
+                    k: v['batch100_median_ms']
+                    for k, v in sup_bench['inference_latency_ms'].items()
+                },
+            },
+            'unsupervised_summary': {
+                'snapshots': uns_bench['snapshot_summary']['total_snapshots'],
+                'selected_k': uns_bench['selected_k'],
+                'groups': [{'number': g['number'], 'title': g['title'], 'share': g['snapshot_share']} for g in uns_bench['groups']],
+                'pca_cum2d': uns_bench['methods']['pca']['cumulative_variance_2d'],
+            },
+            'diagrams': [
+                {
+                    **d,
+                    'svg_url': f"/v2-diagrams/{d['svg_file']}",
+                    'png_url': f"/v2-diagrams/{d['png_file']}",
+                }
+                for d in manifest['diagrams']
+            ],
+            'audit_gates': audit['gates'],
+            'frozen_v1_unchanged': audit['frozen_v1_unchanged'],
+        })
+
+    @app.get('/v2-diagrams/<path:filename>')
+    def v2_diagrams(filename):
+        manifest = json.loads((ROOT / 'outputs/v2_diagrams/diagrams_manifest.json').read_text(encoding='utf-8'))
+        allowed = {d['svg_file'] for d in manifest['diagrams']} | {d['png_file'] for d in manifest['diagrams']}
+        if filename not in allowed:
+            return jsonify({'error': 'Diagram file not found.'}), 404
+        return send_from_directory(ROOT / 'outputs/v2_diagrams', filename)
 
     @app.get('/diagrams/<path:filename>')
     def diagrams(filename):
         allowed = {'ml_blok_diyagrami.svg', 'ml_blok_diyagrami.png', 'ogrenci_akisi.svg', 'ogrenci_akisi.png', 'DIYAGRAM_ACIKLAMASI.txt'}
         if filename not in allowed:
-            return jsonify({'error': 'Dosya bulunamadı.'}), 404
+            return jsonify({'error': 'File not found.'}), 404
         return send_from_directory(ROOT / 'outputs/diagrams', filename)
 
     @app.errorhandler(TutorError)

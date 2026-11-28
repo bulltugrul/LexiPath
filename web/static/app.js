@@ -1,248 +1,1013 @@
-const screen = document.querySelector('#screen');
-const errorBox = document.querySelector('#error-message');
-let catalog = null;
-let learnerState = null;
-let chosenTopics = new Set();
-let showingHow = false;
-let busy = false;
-const storageKey = new URLSearchParams(location.search).get('qa') === '1' ? 'kelime-qa-learner' : 'kelime-learner';
+/* LexiPath v2 Variant B (Radar Analitik) English SPA — zero external dependencies */
+'use strict';
 
-const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-const percent = value => value == null ? 'Henüz kayıt yok' : `%${Math.round(value * 100)}`;
-const probabilityText = value => value > .999 ? '%99,9’dan fazla' : value < .001 ? '%0,1’den az' : `%${(value*100).toLocaleString('tr-TR',{minimumFractionDigits:1,maximumFractionDigits:1})}`;
-const modeName = mode => mode === 'listen' ? 'Dinleme' : 'Metin';
-const categoryName = kind => ({diagnostic:'Başlangıç',review:'Tekrar',new:'Yeni kelime'}[kind] || kind);
+const STORAGE_KEY = 'lexipath_v2_learner_id';
+const SPANISH_ACCENTS = ['á', 'é', 'í', 'ó', 'ú', 'ñ', 'ü'];
+const TOPIC_PREVIEW_WORD = {
+  animals: 'gato',
+  food: 'agua',
+  home: 'casa',
+  clothing: 'camisa',
+  people: 'hombre',
+  travel_objects: 'libro',
+};
+const MODE_META = {
+  reverse_translate: { label: 'Write Spanish', short: 'Write', cls: '' },
+  listen: { label: 'Listen & Write', short: 'Listen', cls: 'listen' },
+  speak: { label: 'Speak aloud', short: 'Speak', cls: 'speak' },
+  visual: { label: 'Visual Match', short: 'Visual', cls: 'visual' },
+};
+const DIM_LABELS = [
+  ['text_accuracy', 'Text'],
+  ['listen_accuracy', 'Listen'],
+  ['repeat_improvement', 'Repeat'],
+  ['temporal_retention', 'Retention'],
+  ['hard_word_accuracy', 'Hard'],
+  ['session_stability', 'Stability'],
+];
 
-async function api(path, data) {
-  const response = await fetch(path, data === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || 'İşlem tamamlanamadı. Yeniden dene.');
-  return body;
+const appState = {
+  catalog: null,
+  learners: [],
+  data: null,
+  how: null,
+  view: 'loading',
+  selectedTopics: new Set(['animals', 'food', 'home']),
+  learnerName: '',
+  activeRecorder: null,
+  recordedChunks: [],
+  busy: false,
+};
+
+function esc(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
-function showError(error) {
-  errorBox.textContent = error.message || String(error);
-  errorBox.hidden = false;
-  setTimeout(() => errorBox.hidden = true, 6000);
+function pct(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return '—';
+  return `${Math.round(Number(val) * 100)}%`;
 }
 
-async function act(action) {
-  if (busy) return;
-  busy = true;
-  document.querySelectorAll('.topbar button').forEach(b => b.disabled = true);
-  screen.querySelectorAll('button[type="submit"],button[data-action]').forEach(b => b.disabled = true);
-  try { await action(); } catch (error) { showError(error); }
-  finally {
-    busy = false;
-    document.querySelectorAll('.topbar button').forEach(b => b.disabled = false);
-    screen.querySelectorAll('button[type="submit"],button[data-action]').forEach(b => b.disabled = false);
-    const start = document.querySelector('#start-button');
-    if (start) start.disabled = chosenTopics.size === 0;
+function showError(msg) {
+  const toast = document.getElementById('error-message');
+  toast.textContent = msg || 'Request failed.';
+  toast.hidden = false;
+  clearTimeout(showError._timer);
+  showError._timer = setTimeout(() => { toast.hidden = true; }, 4500);
+}
+
+async function apiJson(url, options = {}) {
+  const res = await fetch(url, {
+    headers: options.body instanceof FormData ? undefined : { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(payload.error || `HTTP ${res.status}`);
   }
+  return payload;
 }
 
-function journey(active) {
-  const order = ['topics','diagnostic','practice','progress'];
-  document.querySelectorAll('[data-step]').forEach(el => {
-    el.classList.toggle('active', el.dataset.step === active);
-    el.classList.toggle('done', order.indexOf(el.dataset.step) < order.indexOf(active));
+function setSidebarStep(activeKey, completedKeys = []) {
+  document.querySelectorAll('.journey > div').forEach((el) => {
+    const key = el.getAttribute('data-step');
+    el.classList.toggle('active', key === activeKey);
+    el.classList.toggle('done', completedKeys.includes(key));
   });
-  document.querySelector('#home-button').hidden = !showingHow;
 }
 
-async function welcome() {
-  showingHow = false;
-  learnerState = null;
-  chosenTopics = new Set();
-  journey('topics');
-  const learners = await api('/api/learners');
-  screen.innerHTML = `
-    <p class="eyebrow">İLGİ ALANLARINDAN BAŞLA</p>
-    <h1>İngilizce kelimeler,<br>senin dünyandan.</h1>
-    <p class="lead">Sevdiğin konuları seç. Kısa bir başlangıç çalışmasının ardından sana uygun kelimelerle tekrar yapalım.</p>
-    <form id="welcome-form" class="panel">
-      <div class="name-row"><label for="learner-name">Adın veya takma adın</label><input id="learner-name" name="name" maxlength="40" autocomplete="given-name" placeholder="Örn. Deniz"></div>
-      <div class="topic-grid">${catalog.topics.map(topic => `
-        <button class="topic-card" type="button" data-topic="${topic.id}" aria-pressed="false">
-          <img src="${topic.image}" alt="${escapeHtml(topic.title)} konusunu temsil eden çizim">
-          <span class="topic-check" aria-hidden="true">✓</span>
-          <span class="topic-copy"><strong>${escapeHtml(topic.title)}</strong><small>${escapeHtml(topic.description)}</small></span>
-        </button>`).join('')}</div>
-      <div class="action-row"><button type="submit" class="primary-button" id="start-button" disabled>Başlangıç çalışmasına başla</button><p class="hint">Bir veya daha fazla konu seçebilirsin.<br>Başlangıç çalışması: 6 metin + 6 dinleme sorusu.</p></div>
-    </form>
-    ${learners.length ? `<div class="resume-box"><label for="resume-select">Kaldığın yerden devam et</label><select id="resume-select">${learners.map(l => `<option value="${l.id}">${escapeHtml(l.name)} · ${l.answers} cevap</option>`).join('')}</select><button type="button" class="outline-button" id="resume-button">Devam et</button></div>` : ''}
-    <p class="hint welcome-note">Bu çalışma, belirli kelimelerdeki gözlenen performansını izler; resmî bir dil seviyesi sınavı değildir.</p>`;
-  window.scrollTo(0, 0);
-  screen.querySelectorAll('[data-topic]').forEach(button => button.addEventListener('click', () => {
-    const id = button.dataset.topic;
-    chosenTopics.has(id) ? chosenTopics.delete(id) : chosenTopics.add(id);
-    button.classList.toggle('selected', chosenTopics.has(id));
-    button.setAttribute('aria-pressed', String(chosenTopics.has(id)));
-    document.querySelector('#start-button').disabled = chosenTopics.size === 0;
-  }));
-  document.querySelector('#welcome-form').addEventListener('submit', event => {
-    event.preventDefault();
-    act(async () => setState(await api('/api/learners', {name:document.querySelector('#learner-name').value,topics:[...chosenTopics]})));
-  });
-  document.querySelector('#resume-button')?.addEventListener('click', () => act(async () => setState(await api('/api/learners/' + document.querySelector('#resume-select').value))));
-}
-
-function setState(state) {
-  learnerState = state;
-  localStorage.setItem(storageKey, state.learner.id);
-  showingHow = false;
-  render();
-}
-
-function profileCard(progress) {
-  const profile = progress.profile;
-  if (!profile.group) return `<h2>Ön profilin hazırlanıyor</h2><p class="small-copy">Her iki biçimden altışar cevap tamamlandığında son sonuçların birlikte incelenir.</p><div class="count-grid"><span>Metin ${profile.counts.reverse_translate}/6</span><span>Dinleme ${profile.counts.listen}/6</span></div>`;
-  return `<h2>Yakın dönem örüntüsü</h2><div class="profile-label">Grup ${profile.group.number}</div><p class="small-copy">Son 6 metin ve 6 dinleme sonucuna göre geçici bir eşleştirme.</p><div class="count-grid"><span>Metin ${percent(profile.features.text_target_accuracy)}</span><span>Dinleme ${percent(profile.features.listen_target_accuracy)}</span></div><p class="small-copy">Bu grup kalıcı bir öğrenci tipi veya öğrenme stili değildir.</p><p><strong>Çalışma önerisi:</strong> ${escapeHtml(progress.guidance.text)}</p><p class="small-copy">${escapeHtml(progress.guidance.note||'')}</p>`;
-}
-
-function tracking(progress) {
-  return `<aside class="tracking"><section class="panel"><h2>Gözlenen performans</h2>${['text','listen'].map(key => {
-    const m = progress.modes[key];
-    return `<div class="mode-stat"><div><span>${key === 'text' ? 'Metin' : 'Dinleme'}</span><strong>${m.count ? `${m.correct}/${m.count}` : '—'}</strong></div><div class="mini-bar"><i style="width:${100*(m.rate || 0)}%"></i></div></div>`;
-  }).join('')}<p class="small-copy">Tamamladığın ${progress.total} cevabın özeti.</p></section><section class="panel">${profileCard(progress)}</section><section class="panel topic-panel"><h2>Seçtiğin konular</h2><div class="topic-tags">${catalog.topics.filter(t => learnerState.learner.topics.includes(t.id)).map(t => `<span>${escapeHtml(t.title)}</span>`).join('')}</div></section></aside>`;
-}
-
-function audioControl(url) {
-  return `<div class="audio-area"><audio id="word-audio" preload="metadata" src="${url}"></audio><button id="play-audio" type="button" class="play-button"><span class="speaker" aria-hidden="true">▶</span>Kaydı dinle</button><span class="audio-note" id="audio-note">İstediğin kadar tekrar dinleyebilirsin.</span></div>`;
-}
-
-function wireAudio() {
-  const audio = document.querySelector('#word-audio');
-  const button = document.querySelector('#play-audio');
-  if (!audio || !button) return;
-  button.addEventListener('click', async () => {
-    try { audio.currentTime = 0; await audio.play(); button.textContent = 'Dinleniyor…'; }
-    catch { showError(new Error('Ses başlatılamadı. Kaydı yeniden dinlemeyi dene.')); }
-  });
-  audio.addEventListener('ended', () => button.innerHTML = '<span class="speaker" aria-hidden="true">▶</span>Yeniden dinle');
-  audio.addEventListener('error', () => { document.querySelector('#audio-note').textContent = 'Ses kaydı yüklenemedi.'; });
-}
-
-const historyLabels = {general:'Tüm cevapların',word:'Bu kelime',format:'Bu soru biçimi',word_format:'Bu kelime ve soru biçimi',recent:'Son 10 tamamlanmış alıştırma'};
-const historyValue = value => `${value.count} kayıt · ${value.correct} doğru · ${percent(value.smoothed_rate)}`;
-
-function predictionCard(prediction) {
-  const history = prediction.history;
-  const count = history.general.count;
-  return `<section class="prediction-card" aria-label="Yanıt öncesi model tahmini">
-    <div class="prediction-heading"><h3>Bu soruyu doğru cevaplama tahmini</h3><strong id="prediction-value">${probabilityText(prediction.p_correct)}</strong></div>
-    <p>Yanıt vermeden önceki geçmişinden hesaplandı. Kesin sonuç veya öğrenme yüzdesi değildir.</p>
-    <p class="history-context">${count === 0 ? 'Henüz kişisel cevap geçmişin yok; tahmin eğitim verisindeki örüntülere dayanıyor.' : `${count < 10 ? 'Kişisel geçmişin henüz sınırlı. ' : ''}Bu biçimde ${history.format.count} cevabın, bu kelimeyle ${history.word.count} önceki karşılaşman var.`}</p>
-    <details class="prediction-details"><summary>Tahmin hangi geçmişe dayanıyor?</summary>
-      <dl>${Object.entries(historyLabels).map(([key,label])=>`<dt>${label}</dt><dd>${historyValue(history[key])}</dd>`).join('')}</dl>
-      <p>Oranlar (doğru + 1) / (kayıt + 2) ile dengelenir; geçmiş yoksa %50 başlar. Bunlar model girdileridir. Son pencere şu an ${history.recent.exercises}/10 alıştırma içeriyor; bu uygulamada her alıştırma tek kelimedir.</p>
-    </details></section>`;
-}
-
-function historyUpdate(update) {
-  if (!update) return '<p class="hint">Bu cevap önceki sürümde kaydedildi; o sıradaki tahmin korunuyor. Ayrıntılı önce/sonra tablosu yeni cevaplarda bulunur.</p>';
-  return `<details class="detail-box history-update"><summary>Bu cevap geçmişimi nasıl güncelledi?</summary>
-    <ol><li>Model yalnız önceki tamamlanmış cevapları kullanarak tahmin yaptı.</li><li>Cevabın kontrol edilip bir kez kaydedildi.</li><li>İlgili sayaçlar ve son 10 alıştırma penceresi güncellendi. Sonraki soru bu geçmişi kullanacak.</li></ol>
-    <div class="history-table-wrap"><table><caption>Oran = (doğru + 1) / (kayıt + 2)</caption><thead><tr><th scope="col">Geçmiş</th><th scope="col">Yanıt öncesi</th><th scope="col">Yanıt sonrası</th></tr></thead>
-    <tbody>${Object.entries(historyLabels).map(([key,label])=>`<tr><th scope="row">${label}</th><td>${historyValue(update.before[key])}</td><td>${historyValue(update.after[key])}</td></tr>`).join('')}</tbody></table></div>
-    <p>Son pencere ${update.before.recent.exercises}/10 → ${update.after.recent.exercises}/10 alıştırma. On kayıt dolduğunda en eski alıştırma çıkar. Yanıt öncesi tahmin geriye dönük değiştirilmez; model ağırlıkları sabittir. K-Means ayrıca son 6 metin ve 6 dinleme sonucunu kullanır.</p>
-  </details>`;
-}
-
-function visualPanel() {
-  const task=learnerState.visual;
-  if (!task) return `<section class="panel" style="margin-top:20px"><h2>Görselle tekrar</h2><p class="hint">Yanlış cevapladığın ve görsel bankasında bulunan kelimelerden model destekli bir tekrar yap.</p><button class="outline-button" id="visual-start">Görsel çalışma aç</button></section>`;
-  return `<section class="panel" style="margin-top:20px"><h2>Resimdeki nesneyi seç</h2><img src="${task.image}" alt="Kelime alıştırması için nesne resmi" style="width:100%;max-width:320px;display:block;margin:auto">${task.answered ? `<p>${task.correct?'Doğru seçim.':'Doğru kelimeyi birlikte görelim.'} <strong>${escapeHtml(task.expected)}</strong></p><p>${escapeHtml(task.example)}</p><p class="hint">Bu kelime, tekrar aralığına uygun sonraki metin/dinleme kontrolüne eklendi. Görsel seçim ayrı kaydedildi; model geçmişine yalnız o kontrolün sonucu girecek.</p>` : `<div class="action-row">${task.options.map(w=>`<button class="outline-button" data-visual-choice="${w}">${w}</button>`).join('')}</div>`}<p class="hint" style="margin-top:15px">${escapeHtml(task.reason)}</p></section>`;
-}
-function wireVisual() {
- document.querySelector('#visual-start')?.addEventListener('click',()=>act(async()=>setState(await api(`/api/learners/${learnerState.learner.id}/visual`,{}))));
- document.querySelectorAll('[data-visual-choice]').forEach(button=>button.addEventListener('click',()=>act(async()=>setState(await api(`/api/learners/${learnerState.learner.id}/visual-answer`,{task_id:learnerState.visual.id,choice:button.dataset.visualChoice})))));
-}
-
-function render() {
-  const state = learnerState;
-  if (!state) return;
-  journey(state.stage === 'summary' ? 'progress' : state.session.kind === 'diagnostic' ? 'diagnostic' : 'practice');
-  if (state.stage === 'summary') return renderSummary();
-  const s = state.session;
-  const title = s.kind === 'diagnostic' ? 'Başlangıç çalışması' : `Çalışma turu ${s.round_number}`;
-  const position = state.stage === 'question' ? s.position + 1 : s.position;
-  let card;
-  if (state.stage === 'question') {
-    const q = state.question;
-    card = `<div class="badge ${q.mode === 'listen' ? 'listen' : ''}">${modeName(q.mode)}</div> <span class="badge ${q.category === 'new' ? 'new' : ''}">${categoryName(q.category)}</span>
-      <h2>${q.mode === 'listen' ? 'Duyduğun kelimeyi yaz.' : 'Bu kelimenin İngilizcesini yaz.'}</h2>
-      <p class="topic-line">${escapeHtml(q.topic)}</p>
-      ${q.mode === 'listen' ? audioControl(q.audio) : `<div class="word-cue">${escapeHtml(q.prompt)}</div>`}
-      ${q.letter_hint ? `<p class="hint">İlk harf: <strong>${escapeHtml(q.letter_hint.first)}</strong> · ${q.letter_hint.length} harf. Bu bilgiye uygun tek kelime yaz.</p>` : ''}
-      ${q.prediction ? predictionCard(q.prediction) : '<p class="hint">Başlangıç ölçümü: bu bölümde tahmin gösterilmez.</p>'}
-      <form id="answer-form" class="answer-form"><label for="answer-input" class="answer-label">İngilizce cevabın</label><input id="answer-input" class="answer-input" name="answer" placeholder="Bir kelime yaz" maxlength="80" required autocomplete="off" autocapitalize="none" spellcheck="false"><button class="primary-button" type="submit">Cevabı kontrol et</button></form>`;
+function syncNavButtons() {
+  const homeBtn = document.getElementById('home-button');
+  const howBtn = document.getElementById('how-button');
+  if (appState.view === 'how') {
+    howBtn.hidden = true;
+    homeBtn.hidden = false;
   } else {
-    const f = state.feedback;
-    card = `<div class="feedback-symbol ${f.correct ? '' : 'incorrect'}" aria-hidden="true">${f.correct ? '✓' : '·'}</div><h2 class="feedback-title">${f.correct ? 'Doğru cevap.' : 'Doğru kelimeyi birlikte görelim.'}</h2>
-      ${!f.correct ? `<p class="submitted">Senin cevabın: ${escapeHtml(f.submitted)}</p>` : ''}
-      <div class="expected-word">${escapeHtml(f.expected)}</div><div class="translation">${escapeHtml(f.turkish)}</div>
-      <p class="example-sentence">${escapeHtml(f.example)}</p>
-      ${f.deferred ? '<p class="deferred-note">Bu kelimeyi sonraki çalışma turuna bıraktık.</p>' : ''}
-      <button type="button" class="primary-button" data-action id="next-button">${f.last_question ? 'Sonuçları gör' : 'Sonraki soru'}</button>
-      ${f.p_correct_before == null ? '' : `<div class="prediction-recap">${f.model_version === 'lr6-v1' ? 'Önceki sürümdeki yanıt öncesi tahmin' : 'Yanıt öncesi model tahmini'}: <strong>${probabilityText(f.p_correct_before)}</strong></div>`}
-      ${historyUpdate(f.history_update)}
-      <details class="detail-box"><summary>Bu soru nasıl seçildi?</summary><p>${escapeHtml(f.reason)}</p><p>Tahmin yanıtından önce hesaplandı. Geri bildirimde aynı değer korunur; sonraki sorunun tahmini güncel geçmişle ayrıca hesaplanır.</p></details>`;
+    howBtn.hidden = false;
+    homeBtn.hidden = true;
   }
-  screen.innerHTML = `<p class="greeting">${escapeHtml(state.learner.name)}, kaldığımız yerden.</p><div class="section-heading"><h1>${title}</h1><span class="counter">${position} / ${s.total}</span></div><div class="progress-track"><div class="progress-fill" style="width:${100*s.position/s.total}%"></div></div><div class="question-layout"><section class="panel question-card">${card}</section>${tracking(state.progress)}</div>`;
-  if (state.notice) screen.insertAdjacentHTML('afterbegin', `<p class="migration-note">${escapeHtml(state.notice)}</p>`);
-  document.querySelector('#answer-form')?.addEventListener('submit', event => {
-    event.preventDefault();
-    const answer = document.querySelector('#answer-input').value;
-    act(async () => setState(await api(`/api/learners/${state.learner.id}/answer`, {question_id:state.question.id, answer})));
+}
+
+/* -------------------------------------------------------------------------
+ * Inline SVG Visualizers (Variant B Radar Analitik)
+ * ------------------------------------------------------------------------- */
+
+function learningZoneGaugeSvg(pCorrect) {
+  const p = Math.max(0.02, Math.min(0.98, Number(pCorrect || 0.5)));
+  const x = 18 + p * 304;
+  const bandX = 18 + 0.60 * 304;
+  const bandW = 0.20 * 304;
+  const starX = 18 + 0.70 * 304;
+  return `
+    <svg class="lz-svg" viewBox="0 0 340 44" aria-label="Learning Zone Recall Probability Gauge">
+      <rect x="18" y="16" width="304" height="10" rx="5" fill="#d9e7e6" />
+      <rect x="${bandX.toFixed(1)}" y="14" width="${bandW.toFixed(1)}" height="14" rx="4" fill="#99f6e4" stroke="#0f766e" stroke-width="1" />
+      <line x1="${starX.toFixed(1)}" y1="10" x2="${starX.toFixed(1)}" y2="32" stroke="#0f766e" stroke-width="1.5" stroke-dasharray="3 2" />
+      <circle cx="${x.toFixed(1)}" cy="21" r="7" fill="#0f766e" stroke="#ffffff" stroke-width="2" />
+      <text x="18" y="40" font-size="9.5" fill="#5b7083">0%</text>
+      <text x="${starX.toFixed(1)}" y="9" font-size="9" text-anchor="middle" fill="#0f766e" font-weight="600">p*=70% Learning Zone</text>
+      <text x="322" y="40" font-size="9.5" text-anchor="end" fill="#5b7083">100%</text>
+    </svg>`;
+}
+
+function mapDimRadius(dimKey, val) {
+  const v = Number(val || 0);
+  if (dimKey === 'repeat_improvement') {
+    return Math.max(0.08, Math.min(0.95, 0.50 + 1.40 * v));
+  }
+  return Math.max(0.08, Math.min(0.98, v));
+}
+
+function radarChartSvg(shrunk, centroid) {
+  const cx = 145;
+  const cy = 135;
+  const maxR = 88;
+  const rings = [0.25, 0.50, 0.75, 1.0];
+
+  const pt = (idx, frac) => {
+    const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / 6;
+    return [cx + Math.cos(ang) * maxR * frac, cy + Math.sin(ang) * maxR * frac];
+  };
+
+  let gridHtml = rings.map((r) => {
+    const pts = DIM_LABELS.map((_, i) => pt(i, r).map((v) => v.toFixed(1)).join(',')).join(' ');
+    return `<polygon points="${pts}" fill="none" stroke="#dbe4ed" stroke-width="1" />`;
+  }).join('');
+
+  const axesHtml = DIM_LABELS.map(([key, label], i) => {
+    const [ax, ay] = pt(i, 1.0);
+    const [lx, ly] = pt(i, 1.22);
+    return `
+      <line x1="${cx}" y1="${cy}" x2="${ax.toFixed(1)}" y2="${ay.toFixed(1)}" stroke="#cbd5e1" stroke-width="1" />
+      <text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" font-size="10.5" font-weight="600" text-anchor="middle" fill="#18334a">${esc(label)}</text>
+    `;
+  }).join('');
+
+  const centPts = DIM_LABELS.map(([k], i) => pt(i, mapDimRadius(k, centroid?.[k])).map((v) => v.toFixed(1)).join(',')).join(' ');
+  const ownPts = DIM_LABELS.map(([k], i) => pt(i, mapDimRadius(k, shrunk?.[k])).map((v) => v.toFixed(1)).join(',')).join(' ');
+
+  return `
+    <svg class="svg-panel" viewBox="0 0 290 272" aria-label="6D Behavioral Profile Radar Chart">
+      ${gridHtml}
+      ${axesHtml}
+      <polygon points="${centPts}" fill="#f59e0b" fill-opacity="0.12" stroke="#d97706" stroke-width="1.8" stroke-dasharray="4 3" />
+      <polygon points="${ownPts}" fill="#0f766e" fill-opacity="0.22" stroke="#0f766e" stroke-width="2.2" />
+      <text x="12" y="262" font-size="9.5" fill="#0f766e" font-weight="600">■ Learner (Shrunk 6D)</text>
+      <text x="160" y="262" font-size="9.5" fill="#b45309" font-weight="600">┄ Group Centroid</text>
+    </svg>`;
+}
+
+function confidenceRingSvg(confidence) {
+  const c = Math.max(0, Math.min(1, Number(confidence || 0)));
+  const r = 46;
+  const circ = 2 * Math.PI * r;
+  const offset = circ * (1 - c);
+  return `
+    <svg viewBox="0 0 120 120" width="120" height="120" aria-label="Profile Confidence Gauge">
+      <circle cx="60" cy="60" r="${r}" fill="none" stroke="#e2e8f0" stroke-width="10" />
+      <circle cx="60" cy="60" r="${r}" fill="none" stroke="#0f766e" stroke-width="10"
+        stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+        stroke-linecap="round" transform="rotate(-90 60 60)" />
+      <text x="60" y="58" text-anchor="middle" font-size="20" font-weight="700" fill="#18334a">${Math.round(c * 100)}%</text>
+      <text x="60" y="74" text-anchor="middle" font-size="9.5" fill="#5b7083">Confidence</text>
+    </svg>`;
+}
+
+function cumulativeChartSvg(chart) {
+  if (!chart || !chart.length) {
+    return '<p class="hint">Complete prompts to chart cumulative accuracy.</p>';
+  }
+  const W = 540;
+  const H = 150;
+  const pad = 28;
+  const pts = chart.map((pt, i) => {
+    const x = chart.length === 1 ? W / 2 : pad + (i / (chart.length - 1)) * (W - 2 * pad);
+    const y = (H - pad) - Number(pt.rate) * (H - 2 * pad);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  }).join(' ');
+  return `
+    <svg class="svg-panel" viewBox="0 0 ${W} ${H}" aria-label="Cumulative Accuracy Chart">
+      <line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="#cbd5e1" />
+      <line x1="${pad}" y1="${pad}" x2="${pad}" y2="${H - pad}" stroke="#cbd5e1" />
+      <polyline fill="none" stroke="#0f766e" stroke-width="2.4" points="${pts}" />
+      <text x="4" y="${pad + 4}" font-size="10" fill="#5b7083">100%</text>
+      <text x="8" y="${H - pad}" font-size="10" fill="#5b7083">0%</text>
+    </svg>`;
+}
+
+/* -------------------------------------------------------------------------
+ * Screens
+ * ------------------------------------------------------------------------- */
+
+function renderOnboarding() {
+  setSidebarStep('topics', []);
+  syncNavButtons();
+  const screen = document.getElementById('screen');
+  const topics = appState.catalog ? appState.catalog.topics : [];
+
+  const topicCards = topics.map((t) => {
+    const isSelected = appState.selectedTopics.has(t.id);
+    const previewWord = TOPIC_PREVIEW_WORD[t.id] || 'gato';
+    return `
+      <button type="button" class="topic-card ${isSelected ? 'selected' : ''}" data-topic-id="${esc(t.id)}">
+        <span class="topic-check" aria-hidden="true">✓</span>
+        <span class="topic-art"><img src="/static/visual_es/${esc(previewWord)}.svg" alt=""></span>
+        <span class="topic-copy">
+          <strong>${esc(t.title)}</strong>
+          <small>${esc(t.description)}</small>
+        </span>
+      </button>`;
+  }).join('');
+
+  const resumeHtml = appState.learners.length ? `
+    <div class="resume-box">
+      <label for="resume-select">Resume existing learner:</label>
+      <select id="resume-select">
+        ${appState.learners.map((l) => `<option value="${esc(l.id)}">${esc(l.name)} (${l.answers} answers)</option>`).join('')}
+      </select>
+      <button type="button" class="secondary-button" id="resume-btn">Open Learner</button>
+    </div>` : '';
+
+  screen.innerHTML = `
+    <p class="eyebrow">English → Spanish Multimodal Tutor</p>
+    <h1>Choose your Spanish topics</h1>
+    <p class="lead">
+      Start with a 12-question baseline across your selected themes, then enter adaptive 6-slot rounds combining
+      <strong>Write</strong>, <strong>Listen</strong>, <strong>Speak</strong>, and <strong>Visual Match</strong> powered by
+      monotonic <code>HistGBDT</code>, <code>Extended HLR</code>, 6D <code>K-Means + GMM</code>, <code>faster-whisper + MFCC-DTW</code>, and CV k-NN distractors.
+    </p>
+    <div class="panel">
+      <div class="name-row">
+        <label for="learner-name">Learner name:</label>
+        <input id="learner-name" type="text" maxlength="40" placeholder="e.g. Alex" value="${esc(appState.learnerName)}">
+      </div>
+      <div class="topic-actions">
+        <strong>Select 1 to 6 everyday topics (${appState.selectedTopics.size} selected)</strong>
+        <button type="button" class="secondary-button" id="select-all-topics">Select All 6 Topics (100 Words)</button>
+      </div>
+      <div class="topic-grid">${topicCards}</div>
+      <div class="action-row">
+        <button type="button" class="primary-button" id="start-btn">Start 12-Question Diagnostic</button>
+        <p class="hint">100% local offline execution · Blind Duolingo test partition untouched.</p>
+      </div>
+      ${resumeHtml}
+    </div>`;
+
+  document.getElementById('learner-name').addEventListener('input', (e) => {
+    appState.learnerName = e.target.value;
   });
-  document.querySelector('#next-button')?.addEventListener('click', () => act(async () => setState(await api(`/api/learners/${state.learner.id}/next`, {}))));
-  if (state.diagnostic_complete && state.stage === 'feedback') { screen.insertAdjacentHTML('beforeend',visualPanel()); wireVisual(); }
-  wireAudio();
-  window.scrollTo(0, 0);
-  if (state.stage === 'question') document.querySelector('#answer-input').focus({preventScroll:true});
+
+  document.querySelectorAll('.topic-card').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.getAttribute('data-topic-id');
+      if (appState.selectedTopics.has(id)) {
+        if (appState.selectedTopics.size > 1) appState.selectedTopics.delete(id);
+      } else {
+        appState.selectedTopics.add(id);
+      }
+      renderOnboarding();
+    });
+  });
+
+  document.getElementById('select-all-topics').addEventListener('click', () => {
+    appState.selectedTopics = new Set(topics.map((t) => t.id));
+    renderOnboarding();
+  });
+
+  document.getElementById('start-btn').addEventListener('click', async () => {
+    if (appState.busy) return;
+    appState.busy = true;
+    try {
+      const payload = await apiJson('/api/learners', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: document.getElementById('learner-name').value || 'Learner',
+          topics: Array.from(appState.selectedTopics),
+        }),
+      });
+      localStorage.setItem(STORAGE_KEY, payload.learner.id);
+      appState.data = payload;
+      appState.view = 'tutor';
+      renderTutor();
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      appState.busy = false;
+    }
+  });
+
+  const resumeBtn = document.getElementById('resume-btn');
+  if (resumeBtn) {
+    resumeBtn.addEventListener('click', async () => {
+      const id = document.getElementById('resume-select').value;
+      if (!id) return;
+      try {
+        const payload = await apiJson(`/api/learners/${encodeURIComponent(id)}`);
+        localStorage.setItem(STORAGE_KEY, id);
+        appState.data = payload;
+        appState.view = 'tutor';
+        renderTutor();
+      } catch (err) {
+        showError(err.message);
+      }
+    });
+  }
 }
 
-function progressChart(points) {
-  if (!points.length) return '<div class="empty-chart">Cevapların burada görünecek.</div>';
-  const width = 480, height = 180, left = 40, right = 15, top = 18, bottom = 30;
-  const x = index => left + (index-1)/Math.max(points.length-1,1)*(width-left-right);
-  const y = value => height-bottom-value*(height-top-bottom);
-  const line = points.map(p => `${x(p.index)},${y(p.rate)}`).join(' ');
-  return `<svg class="line-chart" viewBox="0 0 ${width} ${height}" role="img" aria-label="Cevap anlarındaki genel doğruluk değişimi">${[0,.5,1].map(v => `<line x1="${left}" x2="${width-right}" y1="${y(v)}" y2="${y(v)}" stroke="#dce6ed"/><text x="${left-8}" y="${y(v)+4}" text-anchor="end" fill="#6b8092" font-size="12">${100*v}%</text>`).join('')}<polyline points="${line}" fill="none" stroke="#147780" stroke-width="3"/>${points.map(p => `<circle cx="${x(p.index)}" cy="${y(p.rate)}" r="3" fill="#147780"><title>${p.index}. cevap · ${percent(p.rate)} · ${escapeHtml(new Date(p.timestamp).toLocaleTimeString('tr-TR'))}</title></circle>`).join('')}<text x="${left}" y="${height-7}" fill="#6b8092" font-size="12">1. cevap</text><text x="${width-right}" y="${height-7}" text-anchor="end" fill="#6b8092" font-size="12">${points.length}. cevap</text></svg>`;
+function renderSidebarPanel(data) {
+  const sess = data.session;
+  const prof = data.progress.profile;
+  const modes = data.progress.modes;
+
+  let slotHtml = '';
+  if (sess.round_plan && sess.round_plan.slots) {
+    const items = sess.round_plan.slots.map((s) => {
+      const m = MODE_META[s.format] || { short: s.format };
+      const icon = s.state === 'done' ? '✓' : (s.state === 'now' ? '●' : '○');
+      return `
+        <div class="slot-pill ${esc(s.state)}">
+          <span>${icon} #${s.position} ${esc(m.short)}</span>
+          <span>${esc(s.category)}</span>
+        </div>`;
+    }).join('');
+    slotHtml = `
+      <div class="panel">
+        <h2>Round Plan (6 Slots)</h2>
+        <p class="small-copy">${sess.round_plan.text}W · ${sess.round_plan.listen}L · ${sess.round_plan.speak}S · ${sess.round_plan.visual}V | ${sess.round_plan.review}R / ${sess.round_plan.new}N</p>
+        <div class="slot-list">${items}</div>
+      </div>`;
+  }
+
+  const modeBars = [
+    ['Write', modes.text],
+    ['Listen', modes.listen],
+    ['Speak', modes.speak],
+    ['Visual', modes.visual],
+  ].map(([lbl, st]) => {
+    const r = st && st.rate !== null && st.rate !== undefined ? Math.round(st.rate * 100) : 0;
+    const sub = st && st.count ? `${st.correct}/${st.count} (${r}%)` : '0 attempts';
+    return `
+      <div class="mode-stat">
+        <div><span>${lbl}</span><span>${sub}</span></div>
+        <div class="mini-bar"><i style="width:${r}%"></i></div>
+      </div>`;
+  }).join('');
+
+  return `
+    <aside class="tracking">
+      ${slotHtml}
+      <div class="panel">
+        <h2>Provisional Group</h2>
+        <div class="profile-label">G${prof.group.number} · ${esc(prof.group.title)}</div>
+        <p class="small-copy">Confidence: <strong>${pct(prof.confidence)}</strong> · Adaptive hint only</p>
+        ${modeBars}
+      </div>
+      <div class="panel">
+        <h2>Active Topics</h2>
+        <div class="topic-tags">${data.learner.topics.map((t) => `<span>${esc(t)}</span>`).join('')}</div>
+      </div>
+    </aside>`;
 }
 
-function evidencePanel(e) {
- const mode=m=>m==='listen'?'Dinleyerek yazma':'Metinden yazma';
- return `<section class="panel" style="margin-top:22px"><h2>Konu ve biçime göre kanıt</h2><p>${escapeHtml(e.interpretation)}</p><div class="history-table-wrap"><table style="width:100%;text-align:left"><thead><tr><th>Konu / biçim</th><th>Aşama</th><th>Doğru / toplam</th><th>Kelime / tur</th></tr></thead><tbody>${e.areas.map(a=>`<tr><th>${escapeHtml(a.topic)} / ${mode(a.format)}</th><td>${a.phase}</td><td>${a.correct}/${a.count} · ${percent(a.rate)}</td><td>${a.words} / ${a.rounds}</td></tr>`).join('')}</tbody></table></div><h3>Tekrarlı kelime kanıtı</h3>${e.repeated_words.length?`<ul>${e.repeated_words.map(a=>`<li>${escapeHtml(a.word)} / ${mode(a.format)}: ${a.label}; son sonuçlar ${a.last_three.map(v=>v?'D':'Y').join(' → ')}, ${a.rounds} tur.</li>`).join('')}</ul>`:'<p>Henüz en az iki turda üç alıştırma kaydı olan belirgin kelime örüntüsü yok. Alanlar için yalnız gözlenen sayılar gösteriliyor.</p>'}<details><summary>Tur ve zamana göre ilerleme</summary><p>Aşağıdaki oranlar farklı görevlerdeki gözlemlerdir; değişim tek başına öğrenme etkisi değildir.</p><ul>${e.timeline.map((a,i)=>`<li>${a.phase} / ${mode(a.format)}: ${a.correct}/${a.count} · ${percent(a.rate)} · ${escapeHtml(new Date(a.last_at).toLocaleString('tr-TR'))}</li>`).join('')}</ul></details></section>`;
+function renderIntroCard(data) {
+  const intro = data.intro_card;
+  const sess = data.session;
+  return `
+    <div class="panel question-card">
+      <div class="badge-row">
+        <span class="badge new">Introduction Card · First Encounter</span>
+        <span class="badge">${esc(intro.topic)}</span>
+        <span class="badge">Prompt ${sess.position + 1} of ${sess.total}</span>
+      </div>
+      <h2>Meet your new Spanish word before practice</h2>
+      <div class="intro-grid">
+        <div class="intro-visual"><img src="${esc(intro.image)}" alt="${esc(intro.english)}"></div>
+        <div>
+          <p class="intro-word">${esc(intro.spanish)}</p>
+          <p class="intro-en">${esc(intro.english)}</p>
+          <button type="button" class="play-button" id="intro-play-btn"><span class="speaker">🔊</span> Play Spanish Audio</button>
+          <div class="example-sentence">
+            <strong>${esc(intro.example_es)}</strong><br>
+            <small>${esc(intro.example_en)}</small>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="primary-button" id="intro-continue-btn">Continue to Practice Prompt</button>
+    </div>`;
 }
 
-function renderSummary() {
-  const state = learnerState, s = state.session, p = state.progress;
-  screen.innerHTML = `<p class="eyebrow">ÇALIŞMANIN ÖZETİ</p><div class="panel"><div class="summary-intro"><div><h1>${s.kind === 'diagnostic' ? 'Başlangıç çalışman tamamlandı.' : 'Bu çalışma turu tamamlandı.'}</h1><p class="lead">${escapeHtml(state.learner.name)}, cevapların kaydedildi. Bir sonraki turda seçtiğin konularla devam edebilirsin.</p></div><div class="score-large">${s.correct}/${s.total}<small>bu çalışmada doğru</small></div></div><div class="action-row"><button type="button" class="primary-button" data-action id="round-button">${s.kind === 'diagnostic' ? '6 soruluk çalışmaya başla' : 'Yeni çalışma turu'}</button><a class="export-link" href="/api/learners/${state.learner.id}/export">Çalışma kaydını indir</a></div><p class="hint" style="margin-top:17px">Tur planı: 3 metin + 3 dinleme; uygun havuz varsa 4 tekrar + 2 yeni kelime.</p></div>
-    <div class="summary-grid"><section class="panel"><h2>Gözlenen doğruluğun değişimi</h2>${progressChart(p.chart)}<p>Cevap anlarında hesaplanan genel doğruluk. Grafikteki kümülatif oran tek başına konu yeterliliği değildir; konu ve biçim bazlı oranlar aşağıdaki tabloda ayrı gösterilir.</p><div class="word-tags">${s.wrong_words.map(w => `<span>${escapeHtml(w)}</span>`).join('')}</div>${s.wrong_words.length ? '<p>Bu çalışmada yanlış cevaplanan kelimeler.</p>' : '<p>Bu çalışmadaki bütün hedefleri doğru cevapladın.</p>'}</section><section class="panel"><div class="summary-profile">${profileCard(p)}</div><p>Grup eşleştirmesi son cevaplardan oluşur; soru seçimini değiştirmez. Yeni cevaplarla güncellenebilir.</p></section><section class="panel"><h2>Son cevapların</h2><ul class="recent-list">${p.recent.map(r => `<li><span>${escapeHtml(r.word)}<small>${modeName(r.format)} · ${escapeHtml(new Date(r.timestamp).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'}))}</small></span><strong class="${r.correct ? 'result-ok' : 'result-error'}">${r.correct ? 'Doğru' : 'Yanlış'}</strong></li>`).join('')}</ul></section><section class="panel"><h2>İki çalışma biçimi</h2>${['text','listen'].map(key => {const m=p.modes[key];return `<div class="mode-stat"><div><span>${key==='text'?'Metin':'Dinleme'}</span><strong>${m.correct}/${m.count} · ${percent(m.rate)}</strong></div><div class="mini-bar"><i style="width:${100*(m.rate||0)}%"></i></div></div>`;}).join('')}<p>Toplam ${p.total} tamamlanmış cevabının özeti.</p></section></div>`;
-  screen.insertAdjacentHTML('beforeend',evidencePanel(p.evidence));
-  screen.insertAdjacentHTML('beforeend',visualPanel()); wireVisual();
-  document.querySelector('#round-button').addEventListener('click', () => act(async () => setState(await api(`/api/learners/${state.learner.id}/round`, {}))));
-  window.scrollTo(0, 0);
+function renderPredictionBox(q) {
+  if (!q.prediction) {
+    return '';
+  }
+  const p = q.prediction;
+  const tr = p.das3h_trace || {};
+  const ut = p.utility || {};
+  const prevLbl = p.prev_outcome === null || p.prev_outcome === undefined
+    ? 'New to you'
+    : (p.prev_outcome === 1 ? 'Previous attempt: Correct' : 'Previous attempt: Missed');
+
+  return `
+    <div class="prediction-card">
+      <div class="prediction-heading">
+        <div>
+          <span class="eyebrow">HistGBDT Recall Forecast + Extended HLR</span>
+          <p style="margin:0;font-size:13.5px;color:#315960">${esc(p.reason)}</p>
+        </div>
+        <strong>${pct(p.p_correct)}</strong>
+      </div>
+      ${learningZoneGaugeSvg(p.p_correct)}
+      <div class="meta-chips">
+        <span class="meta-chip">Interval Δt: ${esc(p.dt_label)}</span>
+        <span class="meta-chip">Half-Life h: ${esc(p.half_life_label)}</span>
+        <span class="meta-chip">${esc(prevLbl)}</span>
+        <span class="meta-chip">Utility U=${Number(ut.total || 0).toFixed(3)}</span>
+      </div>
+      <details class="prediction-details">
+        <summary>Inspect pre-answer causal DAS3H windows &amp; utility breakdown</summary>
+        <div class="trace-cols">
+          <dl>
+            <dt>Reference Difficulty</dt><dd>${pct(p.ref_difficulty)}</dd>
+            <dt>Learning Zone Score</dt><dd>${Number(ut.learning_zone || 0).toFixed(3)}</dd>
+            <dt>Repair Need (1 - p)</dt><dd>${Number(ut.repair_need || 0).toFixed(3)}</dd>
+            <dt>Forgetting Urgency</dt><dd>${Number(ut.urgency_bonus || 0).toFixed(3)}</dd>
+            <dt>Visual Queue Bonus</dt><dd>+${Number(ut.visual_bonus || 0).toFixed(2)}</dd>
+          </dl>
+          <dl>
+            <dt>Window 1h (wins/att)</dt><dd>${(tr.w1h || [0, 0]).join('/')}</dd>
+            <dt>Window 1d (wins/att)</dt><dd>${(tr.w1d || [0, 0]).join('/')}</dd>
+            <dt>Window 7d (wins/att)</dt><dd>${(tr.w7d || [0, 0]).join('/')}</dd>
+            <dt>All-time Word</dt><dd>${(tr.wall || [0, 0]).join('/')}</dd>
+            <dt>Word + Mode</dt><dd>${(tr.wfall || [0, 0]).join('/')}</dd>
+          </dl>
+        </div>
+      </details>
+    </div>`;
 }
 
-function renderHow() {
-  showingHow = true;
-  journey(learnerState?.diagnostic_complete ? 'practice' : learnerState ? 'diagnostic' : 'topics');
-  screen.innerHTML = `<p class="eyebrow">SİSTEMİN İŞLEYİŞİ</p><h1>İki model, ortak cevap geçmişi.</h1><p class="lead">Tamamlanan her cevap bir kez kaydedilir. Aynı geçmişten sonraki sorunun olasılığı ve yakın dönem öğrenci profili hazırlanır.</p><div class="explanation-grid"><section class="panel"><span class="badge">Denetimli öğrenme</span><h2 style="margin-top:15px">Lojistik regresyon</h2><p>12 girdili lojistik regresyon; hedef kelime, soru biçimi, genel ve kelime geçmişi, biçime özel geçmiş ve son 10 tamamlanmış alıştırmadaki performansı kullanır. Tahmin yanıt öncesinde gösterilir ve açık soru seçme kurallarına girdi sağlar.</p></section><section class="panel"><span class="badge listen">Denetimsiz öğrenme</span><h2 style="margin-top:15px">K-Means</h2><p>Son 6 metin ve 6 dinleme hedefinin gerçek sonuçlarını gruplandırır. En az altışar kayıt olmadan profil atanmaz. Lojistik regresyonun tahminleri bu modelin girdisi değildir.</p></section></div><section class="architecture-section"><h2>Öğrenme görevlerinin blok diyagramı</h2><p class="hint">Dikdörtgenler öğrenme görevlerini, okların yanındaki alanlar giriş ve çıkışları gösterir.</p><a href="/diagrams/ml_blok_diyagrami.svg" target="_blank" rel="noopener"><img class="architecture-img" src="/diagrams/ml_blok_diyagrami.svg" alt="Lojistik regresyon ve K-Means giriş çıkış blok diyagramı"></a></section><section class="architecture-section"><h2>Dört kelimelik öğretim modülü</h2><p class="hint">Bu şekil dört kelimelik öğretim pilotunu gösterir. Ana alıştırma modülü konu seçimi, 12 soruluk başlangıç ve 6 soruluk turlarla ilerler; her modül kendi geçmişini tutar.</p><a href="/diagrams/ogrenci_akisi.svg" target="_blank" rel="noopener"><img class="architecture-img" src="/diagrams/ogrenci_akisi.svg" alt="Dört kelimelik pilot: ölçüm, öğretim, yardımsız kontrol, 24 saat kontrolü ve tekrar"></a></section><p class="hint welcome-note">Modeller önceden eğitilmiştir. Çalışma sırasında ağırlıkları değiştirilmez; yalnız tamamlanan cevap geçmişi güncellenir.</p>`;
-  window.scrollTo(0, 0);
+function renderTimeWarpBar(data) {
+  if (data.session.kind !== 'practice') return '';
+  const off = Number(data.learner.demo_time_offset_days || 0);
+  const offsetLabel = off > 0 ? `+${off.toFixed(2)} days simulated` : 'Real-time clock';
+  return `
+    <div class="time-warp-bar">
+      <strong>Demo Time Simulation (${esc(offsetLabel)}):</strong>
+      <button type="button" class="warp-btn" data-days="0.0416667">+1h</button>
+      <button type="button" class="warp-btn" data-days="1">+1d</button>
+      <button type="button" class="warp-btn" data-days="7">+7d</button>
+      <button type="button" class="warp-btn" data-days="14">+14d</button>
+      ${off > 0 ? '<button type="button" class="warp-btn" id="warp-reset-btn">Reset</button>' : ''}
+    </div>`;
 }
 
-document.querySelector('#how-button').addEventListener('click', renderHow);
-document.querySelector('#home-button').addEventListener('click', () => {showingHow=false;learnerState ? render() : welcome().catch(showError);});
-document.querySelector('#new-button').addEventListener('click', () => {localStorage.removeItem(storageKey);welcome().catch(showError);});
+function renderQuestionCard(data) {
+  const q = data.question;
+  const meta = MODE_META[q.mode] || { label: q.mode, cls: '' };
+  const hasVisualPriority = q.prediction && Number(q.prediction.utility?.visual_bonus || 0) > 0;
+  const simOffset = Number(data.learner.demo_time_offset_days || 0);
 
-(async () => {
+  let interactionHtml = '';
+  if (q.mode === 'reverse_translate') {
+    interactionHtml = `
+      <h2>Translate into Spanish</h2>
+      <p class="topic-line">Topic: ${esc(q.topic)} · Letter hint: starts with <strong>${esc(q.letter_hint?.first)}</strong> (${q.letter_hint?.length} letters)</p>
+      <div class="word-cue">${esc(q.prompt)}</div>
+      <form class="answer-form" id="answer-form">
+        <div class="accent-bar">${SPANISH_ACCENTS.map((ch) => `<button type="button" class="accent-key" data-ch="${esc(ch)}">${esc(ch)}</button>`).join('')}</div>
+        <label class="answer-label" for="answer-input">Your Spanish answer:</label>
+        <input id="answer-input" class="answer-input" type="text" autocomplete="off" autofocus placeholder="Type Spanish word...">
+        <button type="submit" class="primary-button">Submit Answer</button>
+      </form>`;
+  } else if (q.mode === 'listen') {
+    interactionHtml = `
+      <h2>Listen carefully and type the Spanish word</h2>
+      <p class="topic-line">Topic: ${esc(q.topic)} · Audio discrimination task</p>
+      <div class="audio-area">
+        <button type="button" class="play-button" id="play-q-audio"><span class="speaker">🔊</span> Play Spanish Pronunciation</button>
+        <span class="audio-note">Replay as many times as you need before typing.</span>
+      </div>
+      <form class="answer-form" id="answer-form">
+        <div class="accent-bar">${SPANISH_ACCENTS.map((ch) => `<button type="button" class="accent-key" data-ch="${esc(ch)}">${esc(ch)}</button>`).join('')}</div>
+        <label class="answer-label" for="answer-input">Heard Spanish word:</label>
+        <input id="answer-input" class="answer-input" type="text" autocomplete="off" autofocus placeholder="Type what you heard...">
+        <button type="submit" class="primary-button">Submit Answer</button>
+      </form>`;
+  } else if (q.mode === 'speak') {
+    const st = q.speak_target || {};
+    interactionHtml = `
+      <h2>Speak the Spanish word aloud</h2>
+      <p class="topic-line">Topic: ${esc(q.topic)} · Evaluated offline by faster-whisper (es) + MFCC-DTW</p>
+      <div class="speak-card">
+        <p style="margin:0;font-size:14px;color:#831843">Meaning: <strong>${esc(st.english)}</strong></p>
+        <p class="speak-prompt-word">${esc(st.article ? `${st.article} ${st.spanish}` : st.spanish)}</p>
+        <div class="mic-controls">
+          <button type="button" class="play-button" id="play-q-audio"><span class="speaker">🔊</span> Hear Model</button>
+          <button type="button" class="record-btn" id="mic-record-btn">🎙 Start Recording</button>
+          <button type="button" class="secondary-button" id="mic-stop-btn" hidden>⏹ Stop &amp; Score</button>
+        </div>
+        <div class="speak-status" id="mic-status">Click "Start Recording", say "${esc(st.spanish)}", then stop to score locally.</div>
+      </div>
+      <details class="prediction-details">
+        <summary>No microphone available? Type response fallback</summary>
+        <form class="answer-form" id="answer-form">
+          <input id="answer-input" class="answer-input" type="text" autocomplete="off" placeholder="Type Spanish fallback...">
+          <button type="submit" class="secondary-button" style="margin-top:10px;width:100%">Submit Typed Fallback</button>
+        </form>
+      </details>`;
+  } else if (q.mode === 'visual') {
+    const opts = q.visual_options || [];
+    interactionHtml = `
+      <h2>Select the illustration that matches the English cue</h2>
+      <p class="topic-line">Topic: ${esc(q.topic)} · Hard-negative distractors picked via 359-D CV Cosine k-NN</p>
+      <div class="word-cue">${esc(q.prompt)}</div>
+      <div class="visual-grid-4">
+        ${opts.map((o) => `
+          <button type="button" class="visual-choice-btn" data-opt-key="${esc(o.option_key)}">
+            <img src="${esc(o.image)}" alt="Visual candidate">
+            <small>Select Card</small>
+          </button>`).join('')}
+      </div>`;
+  }
+
+  return `
+    ${renderTimeWarpBar(data)}
+    <div class="panel question-card">
+      <div class="badge-row">
+        <span class="badge ${esc(meta.cls)}">${esc(meta.label)}</span>
+        <span class="badge ${q.category === 'new' ? 'new' : ''}">${esc(q.category)}</span>
+        ${hasVisualPriority ? '<span class="badge priority">Visual Queue · +0.35 Priority</span>' : ''}
+        ${simOffset > 0 ? '<span class="badge sim">Simulated Clock Active</span>' : ''}
+      </div>
+      ${interactionHtml}
+      ${renderPredictionBox(q)}
+    </div>`;
+}
+
+function renderFeedbackCard(data) {
+  const f = data.feedback;
+  const ok = Number(f.correct) === 1;
+  const hintHtml = f.spelling_hint ? `<div class="hint-banner">${esc(f.spelling_hint.text)}</div>` : '';
+  let pronHtml = '';
+  if (f.pronunciation) {
+    const pr = f.pronunciation;
+    pronHtml = `
+      <div class="pronunciation-card">
+        <strong>Pronunciation Score Breakdown</strong>
+        <p style="margin:6px 0;font-size:14px">${esc(pr.feedback)} · ASR heard: <code>${esc(pr.transcript || '—')}</code></p>
+        <div class="pronunciation-scores">
+          <div class="pron-stat"><strong>${pct(pr.pronunciation_score)}</strong><small>Combined Score</small></div>
+          <div class="pron-stat"><strong>${pct(pr.transcript_score)}</strong><small>Whisper ASR Match</small></div>
+          <div class="pron-stat"><strong>${pct(pr.acoustic_score)}</strong><small>MFCC-DTW Acoustic</small></div>
+        </div>
+      </div>`;
+  }
+
+  const bef = f.history_update?.before?.word || { count: 0, correct: 0 };
+  const aft = f.history_update?.after?.word || { count: 0, correct: 0 };
+
+  return `
+    <div class="panel question-card">
+      <div class="feedback-symbol ${ok ? '' : 'incorrect'}">${ok ? '✓' : '✕'}</div>
+      <h2 class="feedback-title">${ok ? 'Correct!' : 'Keep practicing this word'}</h2>
+      <p class="submitted">Your response: <strong>${esc(f.submitted)}</strong></p>
+      ${hintHtml}
+      ${pronHtml}
+      <p class="expected-word">${esc(f.expected_with_article || f.expected)}</p>
+      <p class="translation">${esc(f.english || '')}</p>
+      <button type="button" class="play-button" id="play-fb-audio"><span class="speaker">🔊</span> Listen to Native Spanish</button>
+      <div class="example-sentence">
+        <strong>${esc(f.example)}</strong><br>
+        ${f.example_en ? `<small>${esc(f.example_en)}</small>` : ''}
+      </div>
+      ${f.deferred ? '<p class="hint-banner">Deferred for the rest of this round (2 misses on the same item) so you can revisit it smoothly next round.</p>' : ''}
+      <div class="history-update">
+        <div class="history-table-wrap">
+          <table>
+            <thead><tr><th>Causal Update</th><th>Before</th><th>After Answer</th></tr></thead>
+            <tbody>
+              <tr><th>Word History</th><td>${bef.correct}/${bef.count}</td><td>${aft.correct}/${aft.count}</td></tr>
+              <tr><th>Predicted Recall</th><td>${f.p_correct_before !== null ? pct(f.p_correct_before) : 'Hidden (Diagnostic)'}</td><td>Updated causally for next step</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="action-row">
+        <button type="button" class="primary-button" id="next-step-btn">${f.last_question ? 'View Round Analytics →' : 'Next Prompt →'}</button>
+      </div>
+    </div>`;
+}
+
+function renderSummaryScreen(data) {
+  const sess = data.session;
+  const prog = data.progress;
+  const prof = prog.profile;
+  const preview = prog.next_round_preview;
+  const diagNeeded = !data.diagnostic_complete;
+
+  const textPct = preview.text + preview.listen > 0 ? Math.round((preview.text / (preview.text + preview.listen)) * 100) : 50;
+  const revPct = Math.round((preview.review / 6) * 100);
+
+  let visualSection = '';
+  if (data.visual) {
+    const v = data.visual;
+    visualSection = `
+      <div class="panel" style="margin-top:20px">
+        <h2>Post-Round CV Visual Discrimination</h2>
+        <p class="hint">${esc(v.reason)}</p>
+        <p style="font-size:18px;margin:10px 0">Which card matches <strong>${esc(v.prompt)}</strong>?</p>
+        <div class="visual-grid-4">
+          ${v.options.map((o) => `
+            <button type="button" class="visual-choice-btn" data-vis-id="${esc(o.id)}" ${v.answered ? 'disabled' : ''}>
+              <img src="${esc(o.image)}" alt="">
+              <small>${v.answered && o.id === v.expected ? `✓ ${esc(v.target_word)}` : 'Choose'}</small>
+            </button>`).join('')}
+        </div>
+        ${v.answered ? `<p class="${v.correct ? 'result-ok' : 'result-error'}">${v.correct ? 'Correct! Queued (+0.35 bonus) for text/listen check.' : `Expected "${esc(v.target_word)}". Queued (+0.35 bonus) for reinforcement.`} Example: ${esc(v.example)}</p>` : ''}
+      </div>`;
+  } else if (!diagNeeded) {
+    visualSection = `
+      <div class="action-row" style="margin-top:16px">
+        <button type="button" class="secondary-button" id="open-visual-btn">Launch Extra CV Visual Practice on Missed Words</button>
+      </div>`;
+  }
+
+  return `
+    <div class="panel">
+      <div class="summary-intro">
+        <div>
+          <p class="eyebrow">${sess.kind === 'diagnostic' ? '12-Question Diagnostic Complete' : `Practice Round ${sess.round_number} Complete`}</p>
+          <h1>${esc(data.learner.name)}'s Adaptive Analytics</h1>
+          <p class="hint">${esc(prog.guidance.text)}</p>
+        </div>
+        <div class="score-large">${sess.correct}/${sess.total}<small>${prog.total} total attempts (${pct(prog.rate)} accuracy)</small></div>
+      </div>
+      <div class="action-row">
+        <button type="button" class="primary-button" id="start-next-round-btn">${sess.kind === 'diagnostic' ? 'Start Adaptive Practice Round 1 (6 Slots)' : `Start Practice Round ${sess.round_number + 1}`}</button>
+        <a class="secondary-button" href="/api/learners/${encodeURIComponent(data.learner.id)}/export">Export Learner JSON</a>
+      </div>
+    </div>
+
+    <div class="summary-grid">
+      <div class="panel">
+        <h2>6D Behavioral Profile &amp; Cluster Position</h2>
+        <p class="hint">Empirical-Bayes shrunk profile vs. <strong>G${prof.group.number}: ${esc(prof.group.title)}</strong> centroid.</p>
+        <div class="radar-wrap">
+          ${radarChartSvg(prof.shrunk, prof.group.center_original)}
+          <div style="text-align:center">
+            ${confidenceRingSvg(prof.confidence)}
+            <small class="small-copy">2D PCA: (${prof.pca_2d.pc1.toFixed(2)}, ${prof.pca_2d.pc2.toFixed(2)})</small>
+          </div>
+        </div>
+        <div class="soft-pills">
+          ${prof.soft_groups.map((g) => `<span class="soft-pill">GMM G${g.number} ${esc(g.title)}: <strong>${g.prob_pct}%</strong></span>`).join('')}
+          ${prof.anomaly.is_outlier ? '<span class="badge sim">IsoForest Outlier Hint</span>' : '<span class="soft-pill">IsoForest: Typical Manifold</span>'}
+        </div>
+        <p class="small-copy">${esc(prog.guidance.note)}</p>
+      </div>
+
+      <div class="panel">
+        <h2>Adaptive Policy · Next Round Plan</h2>
+        <p>${esc(preview.rationale)}</p>
+        <div class="policy-bar-row">
+          <div class="policy-bar-labels"><span>Write (${preview.text}) vs Listen (${preview.listen})</span><span>+1 Speak, +1 Visual</span></div>
+          <div class="dual-bar"><div class="dual-bar-a" style="width:${textPct}%"></div><div class="dual-bar-b" style="width:${100 - textPct}%"></div></div>
+        </div>
+        <div class="policy-bar-row">
+          <div class="policy-bar-labels"><span>Review (${preview.review}) vs New Words (${preview.new})</span><span>Confidence ${pct(preview.confidence)}</span></div>
+          <div class="dual-bar"><div class="dual-bar-a" style="width:${revPct}%"></div><div class="dual-bar-b" style="width:${100 - revPct}%"></div></div>
+        </div>
+        <div class="slot-list" style="grid-template-columns:repeat(3,1fr);margin-top:14px">
+          ${preview.slots.map((s) => `<div class="slot-pill"><span>#${s.position} ${esc(MODE_META[s.format]?.short || s.format)}</span><span>${esc(s.category)}</span></div>`).join('')}
+        </div>
+      </div>
+    </div>
+
+    ${visualSection}
+
+    <div class="summary-grid">
+      <div class="panel">
+        <h2>Cumulative Accuracy Trajectory</h2>
+        ${cumulativeChartSvg(prog.chart)}
+      </div>
+      <div class="panel">
+        <h2>Recent Attempts</h2>
+        <ul class="recent-list">
+          ${prog.recent.map((r) => `
+            <li>
+              <span><strong>${esc(r.word)}</strong> (${esc(MODE_META[r.format]?.short || r.format)}) ${r.time_simulated ? '<span class="badge sim">Sim Clock</span>' : ''}</span>
+              <span class="${r.correct ? 'result-ok' : 'result-error'}">${r.correct ? 'Correct' : 'Missed'}</span>
+            </li>`).join('')}
+        </ul>
+      </div>
+    </div>`;
+}
+
+function wireTutorEvents(data) {
+  const playUrl = (url) => {
+    if (!url) return;
+    new Audio(url).play().catch(() => {});
+  };
+
+  if (data.stage === 'intro' && data.intro_card) {
+    document.getElementById('intro-play-btn')?.addEventListener('click', () => playUrl(data.intro_card.audio));
+    document.getElementById('intro-continue-btn')?.addEventListener('click', async () => {
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/intro-done`, {
+          method: 'POST',
+          body: JSON.stringify({ question_id: data.intro_card.question_id }),
+        });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+    });
+    return;
+  }
+
+  if (data.stage === 'question' && data.question) {
+    const q = data.question;
+    document.getElementById('play-q-audio')?.addEventListener('click', () => playUrl(q.audio));
+
+    document.querySelectorAll('.warp-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const isReset = btn.id === 'warp-reset-btn';
+        const delta = btn.getAttribute('data-days');
+        try {
+          appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/demo-time`, {
+            method: 'POST',
+            body: JSON.stringify(isReset ? { reset: true } : { delta_days: Number(delta) }),
+          });
+          renderTutor();
+        } catch (err) { showError(err.message); }
+      });
+    });
+
+    document.querySelectorAll('.accent-key').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const inp = document.getElementById('answer-input');
+        if (!inp) return;
+        inp.value += btn.getAttribute('data-ch');
+        inp.focus();
+      });
+    });
+
+    document.getElementById('answer-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (appState.busy) return;
+      const ans = document.getElementById('answer-input').value;
+      appState.busy = true;
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/answer`, {
+          method: 'POST',
+          body: JSON.stringify({ question_id: q.id, answer: ans }),
+        });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+      finally { appState.busy = false; }
+    });
+
+    document.querySelectorAll('.visual-choice-btn[data-opt-key]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (appState.busy) return;
+        appState.busy = true;
+        try {
+          appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/answer`, {
+            method: 'POST',
+            body: JSON.stringify({ question_id: q.id, answer: btn.getAttribute('data-opt-key') }),
+          });
+          renderTutor();
+        } catch (err) { showError(err.message); }
+        finally { appState.busy = false; }
+      });
+    });
+
+    const recBtn = document.getElementById('mic-record-btn');
+    const stopBtn = document.getElementById('mic-stop-btn');
+    const statusEl = document.getElementById('mic-status');
+    if (recBtn && stopBtn) {
+      recBtn.addEventListener('click', async () => {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          showError('Browser microphone capture unavailable; use the typed fallback below.');
+          return;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const rec = new MediaRecorder(stream);
+          appState.recordedChunks = [];
+          appState.activeRecorder = { rec, stream };
+          rec.ondataavailable = (e) => { if (e.data.size > 0) appState.recordedChunks.push(e.data); };
+          rec.onstop = async () => {
+            stream.getTracks().forEach((t) => t.stop());
+            const blob = new Blob(appState.recordedChunks, { type: rec.mimeType || 'audio/webm' });
+            statusEl.textContent = 'Evaluating speech locally with faster-whisper + MFCC-DTW...';
+            const fd = new FormData();
+            fd.append('audio', blob, 'speech.webm');
+            fd.append('question_id', q.id);
+            try {
+              appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/speak`, {
+                method: 'POST',
+                body: fd,
+              });
+              renderTutor();
+            } catch (err) {
+              showError(err.message);
+              recBtn.hidden = false;
+              stopBtn.hidden = true;
+            }
+          };
+          rec.start();
+          recBtn.hidden = true;
+          stopBtn.hidden = false;
+          statusEl.textContent = 'Recording... speak clearly into your microphone, then click Stop & Score.';
+        } catch (err) {
+          showError(`Microphone access error: ${err.message}`);
+        }
+      });
+
+      stopBtn.addEventListener('click', () => {
+        if (appState.activeRecorder?.rec?.state === 'recording') {
+          appState.activeRecorder.rec.stop();
+        }
+      });
+    }
+    return;
+  }
+
+  if (data.stage === 'feedback' && data.feedback) {
+    document.getElementById('play-fb-audio')?.addEventListener('click', () => playUrl(data.feedback.audio));
+    document.getElementById('next-step-btn')?.addEventListener('click', async () => {
+      if (appState.busy) return;
+      appState.busy = true;
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/next`, { method: 'POST', body: '{}' });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+      finally { appState.busy = false; }
+    });
+    return;
+  }
+
+  if (data.stage === 'summary') {
+    document.getElementById('start-next-round-btn')?.addEventListener('click', async () => {
+      if (appState.busy) return;
+      appState.busy = true;
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/round`, { method: 'POST', body: '{}' });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+      finally { appState.busy = false; }
+    });
+
+    document.getElementById('open-visual-btn')?.addEventListener('click', async () => {
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/visual`, { method: 'POST', body: '{}' });
+        renderTutor();
+      } catch (err) { showError(err.message); }
+    });
+
+    document.querySelectorAll('.visual-choice-btn[data-vis-id]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/visual-answer`, {
+            method: 'POST',
+            body: JSON.stringify({ task_id: data.visual.id, choice: btn.getAttribute('data-vis-id') }),
+          });
+          renderTutor();
+        } catch (err) { showError(err.message); }
+      });
+    });
+  }
+}
+
+function renderTutor() {
+  const data = appState.data;
+  if (!data) {
+    renderOnboarding();
+    return;
+  }
+  syncNavButtons();
+  const sess = data.session;
+  const doneSteps = ['topics'];
+  let activeStep = sess.kind === 'diagnostic' ? 'diagnostic' : 'practice';
+  if (data.diagnostic_complete) doneSteps.push('diagnostic');
+  if (data.stage === 'summary') {
+    activeStep = 'progress';
+    doneSteps.push('practice');
+  }
+  setSidebarStep(activeStep, doneSteps);
+
+  const screen = document.getElementById('screen');
+  if (data.stage === 'summary') {
+    screen.innerHTML = renderSummaryScreen(data);
+    wireTutorEvents(data);
+    return;
+  }
+
+  const pctProg = Math.round((sess.position / Math.max(1, sess.total)) * 100);
+  const titleText = sess.kind === 'diagnostic' ? 'Baseline Diagnostic' : `Adaptive Practice Round ${sess.round_number}`;
+  const mainBody = data.stage === 'intro'
+    ? renderIntroCard(data)
+    : (data.stage === 'feedback' ? renderFeedbackCard(data) : renderQuestionCard(data));
+
+  screen.innerHTML = `
+    <div class="section-heading">
+      <div>
+        <p class="eyebrow">${esc(data.learner.name)} · English → Spanish</p>
+        <h1>${esc(titleText)}</h1>
+      </div>
+      <span class="counter">Prompt ${Math.min(sess.total, sess.position + 1)} / ${sess.total}</span>
+    </div>
+    <div class="progress-track"><div class="progress-fill" style="width:${pctProg}%"></div></div>
+    ${data.notice ? `<div class="hint-banner">${esc(data.notice)}</div>` : ''}
+    <div class="question-layout">
+      <div>${mainBody}</div>
+      ${renderSidebarPanel(data)}
+    </div>`;
+
+  wireTutorEvents(data);
+}
+
+async function openHowItWorks() {
+  appState.view = 'how';
+  syncNavButtons();
+  setSidebarStep(null, []);
+  const screen = document.getElementById('screen');
+  screen.innerHTML = '<div class="loading">Loading benchmark metrics and architecture diagrams…</div>';
   try {
-    catalog = await api('/api/catalog');
-    const learner = new URLSearchParams(location.search).get('learner') || localStorage.getItem(storageKey);
-    if (learner) { try { setState(await api('/api/learners/'+learner)); return; } catch {localStorage.removeItem(storageKey);} }
-    await welcome();
-  } catch (error) { showError(error); screen.innerHTML='<div class="panel"><h1>Çalışma alanı açılamadı.</h1><p>Yerel uygulamanın çalıştığından emin olup sayfayı yenile.</p></div>'; }
-})();
+    if (!appState.how) {
+      appState.how = await apiJson('/api/system');
+    }
+    const sys = appState.how;
+    const hgbDev = sys.supervised_summary.dev_metrics.hist_gbdt;
+    const lrDev = sys.supervised_summary.dev_metrics.v1_lr12;
+    const hgbLat = sys.supervised_summary.latency_ms.hist_gbdt;
+
+    const diagramHtml = sys.diagrams.map((d) => `
+      <div class="diagram-card">
+        <div class="badge-row">
+          <span class="badge">${esc(d.requirements_covered.join(' · '))}</span>
+        </div>
+        <h3 style="margin-top:8px">${esc(d.title)}</h3>
+        <p class="hint">${esc(d.subtitle)}</p>
+        <img src="${esc(d.svg_url)}" alt="${esc(d.title)}" loading="lazy">
+      </div>`).join('');
+
+    screen.innerHTML = `
+      <p class="eyebrow">System Architecture &amp; Evidence</p>
+      <h1>How LexiPath v2 Works</h1>
+      <p class="lead">
+        Trained strictly on real Duolingo SLAM Spanish learners (<code>slam_es_en_500</code>, <code>TRAIN + DEV</code> only; blind <code>TEST</code> locked until Ticket 14 verification).
+      </p>
+      <div class="how-metrics-grid">
+        <div class="metric-tile"><small>Winner Log-Loss (DEV)</small><strong>${hgbDev.log_loss.toFixed(4)}</strong><small>vs v1 LR12: ${lrDev.log_loss.toFixed(4)}</small></div>
+        <div class="metric-tile"><small>PR-AUC Minority Errors</small><strong>${hgbDev.pr_auc_error.toFixed(3)}</strong><small>ROC-AUC: ${hgbDev.roc_auc.toFixed(3)}</small></div>
+        <div class="metric-tile"><small>100-Word Batch Latency</small><strong>${hgbLat.toFixed(2)} ms</strong><small>NFR-02 limit: &lt; 50 ms</small></div>
+        <div class="metric-tile"><small>6D Unsupervised Groups</small><strong>k = ${sys.unsupervised_summary.selected_k}</strong><small>${sys.unsupervised_summary.snapshots} TRAIN snapshots · PCA 2D ${(sys.unsupervised_summary.pca_cum2d * 100).toFixed(1)}%</small></div>
+      </div>
+      <div class="diagram-gallery">${diagramHtml}</div>`;
+  } catch (err) {
+    showError(err.message);
+  }
+}
+
+async function boot() {
+  document.getElementById('how-button').addEventListener('click', openHowItWorks);
+  document.getElementById('home-button').addEventListener('click', () => {
+    appState.view = appState.data ? 'tutor' : 'onboarding';
+    if (appState.data) renderTutor();
+    else renderOnboarding();
+  });
+  document.getElementById('new-button').addEventListener('click', () => {
+    localStorage.removeItem(STORAGE_KEY);
+    appState.data = null;
+    appState.view = 'onboarding';
+    renderOnboarding();
+  });
+
+  try {
+    const [catalog, learners] = await Promise.all([apiJson('/api/catalog'), apiJson('/api/learners')]);
+    appState.catalog = catalog;
+    appState.learners = learners;
+
+    const savedId = localStorage.getItem(STORAGE_KEY);
+    if (savedId) {
+      try {
+        appState.data = await apiJson(`/api/learners/${encodeURIComponent(savedId)}`);
+        appState.view = 'tutor';
+        renderTutor();
+        return;
+      } catch {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    }
+    appState.view = 'onboarding';
+    renderOnboarding();
+  } catch (err) {
+    showError(`Startup error: ${err.message}`);
+  }
+}
+
+window.addEventListener('DOMContentLoaded', boot);
