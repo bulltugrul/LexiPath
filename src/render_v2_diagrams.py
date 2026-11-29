@@ -99,7 +99,7 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
     ax.text(
         50,
         93.2,
-        'End-to-End Traceability: Formal Requirements (FR-01..12, NFR-01..06, MLR-01..08) -> Causal ML & Multimodal Engines -> Explainable Variant B UI',
+        'End-to-End Traceability: Formal Requirements (FR-01..12, NFR-01..06, MLR-01..12) -> Causal ML & Multimodal Engines -> Explainable Variant B UI',
         ha='center',
         va='top',
         fontsize=10.2,
@@ -150,11 +150,11 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
         [
             '• FR-01..12: 6 topics, 12Q Diag,',
             '  4 modes, Intro Card, Spelling,',
-            '  Speak, Visual, Time-Warp UI',
+            '  Speak, Visual, Demo Sandbox UI',
             '• NFR-01..06: Offline local, <50ms,',
-            '  dt=-1 monotonic, v1 isolated',
-            '• MLR-01..08: Leak-free splits,',
-            '  7 Sup + 7 Unsup + 5 Diagrams',
+            '  dt=-1 ceteris-paribus, v1 isolated',
+            '• MLR-01..12: Leak-free splits,',
+            '  7 Sup + 7 Unsup + 6 Diagrams',
         ],
         BLUE_LIGHT, BLUE, title_c=BLUE,
     )
@@ -165,7 +165,7 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
             f"• 500 EN->ES learners (SEED=42)",
             f"• TRAIN: {sup['protocol']['train_targets']:,} targets (err {sup['protocol']['train_error_rate']*100:.1f}%)",
             f"• DEV: {sup['protocol']['dev_targets']:,} temporal targets",
-            '• Blind TEST: sealed until T14',
+            '• Blind TEST: evaluated once & frozen',
             '• Zero overlap & chronology ok',
         ],
         SLATE_LIGHT, SLATE, title_c=INK,
@@ -230,9 +230,9 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
         'Supervised Multi-Task Engine',
         [
             f"1. HistGBDT (dt=-1, dev={sup['dev_metrics']['hist_gbdt']['log_loss']:.4f})",
-            '2. 4-Model Ensemble Uncertainty',
+            '2. 4-Model Committee Spread',
             '   (HGB + MLP + RF + HLR, 24.7ms)',
-            '3. Cognitive Load RT Regressor',
+            '3. Exercise RT Proxy Regressor',
             '   (HistGBDT-Reg, rho=0.411)',
             '4. Cold-Start Ling. Diff Regressor',
             '   (ElasticNet, 785 words, rho=0.36)',
@@ -260,8 +260,8 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
         [
             '• Confidence-blended softmax split',
             '• U_new(0.70) & U_rev(p, dt) + HLR',
-            '• Active Probe uncertainty bonus',
-            '• Cognitive Load hesitation boost',
+            '• Committee disagreement probe bonus',
+            '• Exercise RT proxy urgency boost',
             '• Apriori co-error recommendation',
             '• +0.35 Visual Review Queue',
             '• UX: wrong<2 & last-1 guards',
@@ -294,7 +294,7 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
             '  + Half-Life & DAS3H trace',
             '• 6-Axis Radar + Confidence Ring',
             '• Soft GMM Pills + 2D PCA Plot',
-            '• "How It Works" 5 Diagrams',
+            '• "How It Works" 6 Diagrams',
         ],
         TEAL_LIGHT, TEAL, title_c=TEAL,
     )
@@ -361,8 +361,8 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
     ax.text(
         50,
         5.1,
-        f"TRAIN/DEV only (test_opened={audit['dataset']['test_opened']}) | Frozen v1 SHA-256 unchanged={audit['frozen_v1_unchanged']} | "
-        f"HistGBDT monotonic_cst=-1 (0 ceteris-paribus violations) | Offline local stack (0 external API dependencies)",
+        f"Trained on TRAIN/DEV only (test_opened={audit['dataset']['test_opened']} during tuning) | Blind TEST evaluated once & frozen | "
+        f"Frozen v1 SHA-256 unchanged={audit['frozen_v1_unchanged']} | Offline stack (setup once)",
         ha='center',
         va='center',
         fontsize=8.6,
@@ -861,7 +861,7 @@ def render_diagram_06(cog: dict, ling: dict, com: dict, apr: dict) -> tuple[Path
     ax.set_xticks(x, lbls)
     ax.set_ylim(0, 0.78)
     ax.set_ylabel('Regression Metric Value')
-    ax.set_title(f"(a) Cognitive Load RT Regression on DEV ({cog['dev_valid_exercises']:,} Exercises)", fontweight='bold')
+    ax.set_title(f"(a) Exercise RT Proxy Regression on DEV ({cog['dev_valid_exercises']:,} Exercises)", fontweight='bold')
     ax.grid(axis='y', color=GRID, linewidth=0.7)
     ax.spines[['top', 'right']].set_visible(False)
     ax.legend(loc='upper right', fontsize=8.0)
@@ -936,8 +936,8 @@ def render_diagram_06(cog: dict, ling: dict, com: dict, apr: dict) -> tuple[Path
     ax.legend(loc='upper right', fontsize=8.0)
 
     fig.suptitle(
-        'Kademe 2 Multi-Task Machine Learning & Data Mining: Cognitive Load, Cold-Start Linguistics, Active Ensemble, and Apriori Rules',
-        fontsize=13.0,
+        'Kademe 2 Multi-Task Machine Learning & Data Mining: Exercise RT Proxy, Cold-Start Linguistics, Committee Spread, and Apriori Rules',
+        fontsize=12.4,
         fontweight='bold',
         color=INK,
     )
@@ -996,7 +996,7 @@ def main():
         {
             'id': '06_kademe2_multitask_ml',
             'title': 'Kademe 2 Multi-Task ML & Apriori Co-Error Mining',
-            'subtitle': 'Cognitive Load RT Regression, Cold-Start Linguistics, 4-Model Ensemble Uncertainty, and Apriori Rules.',
+            'subtitle': 'Exercise RT Proxy Regression, Cold-Start Linguistics, 4-Model Committee Disagreement, and Apriori Rules.',
             'requirements_covered': ['MLR-09..12'],
             'paths': render_diagram_06(cog, ling, com, apr),
         },

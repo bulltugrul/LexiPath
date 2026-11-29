@@ -224,6 +224,7 @@ class TutorEngine:
             'introduced_words': [],
             'visual_attempts': [],
             'visual_review_queue': [],
+            'assisted_review_queue': [],
             'session': None,
             'feedback': None,
             'stage': 'question',
@@ -240,6 +241,19 @@ class TutorEngine:
             return str(word.get('word_key') or word.get('target_word') or word['id'])
         return str(word_or_id)
 
+    def _is_legacy_v1_learner(self, state: dict) -> bool:
+        if self._is_pilot_state(state):
+            return False
+        if state.get('legacy_v1_archive'):
+            return True
+        topics = state.get('topics') or []
+        if topics and any(t not in self._v2_topics for t in topics):
+            return True
+        for att in state.get('attempts', []):
+            if att.get('word_id') in self.legacy_word_ids:
+                return True
+        return False
+
     def histories(self, state: dict):
         if self._is_pilot_state(state):
             learning, profile = ExperimentalHistory(), ProfileHistory()
@@ -252,8 +266,12 @@ class TutorEngine:
         learning = TemporalHistory()
         profile = ProfileHistoryV2()
         for index, attempt in enumerate(state.get('attempts', [])):
-            # Signal separation: only canonical SLAM tasks (Text / Listen) enter SLAM history & 6D behavioral profile
+            # Signal & provenance isolation: skip non-SLAM formats, assisted-hint recalls, and archived v1 English words
             if attempt.get('format') not in (TEXT, LISTEN):
+                continue
+            if attempt.get('assisted_correct'):
+                continue
+            if attempt.get('word_id') in self.legacy_word_ids:
                 continue
             wk = attempt.get('word_key') or self.canonical_word_key(attempt['word_id'])
             ex = exercise_from_attempt(attempt, index, word_key=wk)
@@ -429,13 +447,22 @@ class TutorEngine:
                 slot['state'] = 'todo'
 
     def upgrade_state(self, state: dict) -> None:
-        """Preserve completed v1 attempts & old feedback verbatim; upgrade pending predictions & v2 fields."""
+        """Preserve completed v1 attempts cleanly; archive TR->EN learners read-only and upgrade valid v2 fields."""
         if self._is_pilot_state(state):
             return
         state.setdefault('demo_time_offset_days', 0.0)
         state.setdefault('introduced_words', [])
         state.setdefault('visual_attempts', [])
         state.setdefault('visual_review_queue', [])
+        state.setdefault('assisted_review_queue', [])
+
+        if self._is_legacy_v1_learner(state):
+            state['legacy_v1_archive'] = True
+            state['model_update_notice'] = (
+                'Archived v1 English (TR->EN) learner profile (read-only). '
+                'Create a new v2 Spanish (EN->ES) learner to practice.'
+            )
+            return
 
         session = state.get('session')
         if session and session.get('kind') == 'practice' and not session.get('round_plan'):
@@ -481,6 +508,11 @@ class TutorEngine:
         state['active_model_version'] = MODEL_VERSION
 
     def start_session(self, state: dict, diagnostic: bool = False) -> None:
+        if state.get('legacy_v1_archive') or self._is_legacy_v1_learner(state):
+            raise TutorError(
+                'This archived v1 learner practiced English (TR->EN). '
+                'Create a new v2 Spanish (EN->ES) profile — your v1 history remains preserved for export.'
+            )
         old = state.get('session')
         if old and not old['completed']:
             raise TutorError('Please finish your active session before starting a new round.')
@@ -517,6 +549,7 @@ class TutorEngine:
         seen = {a['word_id'] for a in state['attempts']}
         last_word = state['attempts'][-1]['word_id'] if state['attempts'] else None
         visual_queue = set(state.get('visual_review_queue', []))
+        assisted_queue = set(state.get('assisted_review_queue', []))
 
         topic_words = [w for w in self.catalog['words'] if w['topic_id'] in state['topics']]
 
@@ -563,6 +596,7 @@ class TutorEngine:
         for w in pool:
             sc = scores[w['id']]
             in_vq = w['id'] in visual_queue
+            in_aq = w['id'] in assisted_queue
             co_rule = co_recs.get(self.canonical_word_key(w))
             util = compute_word_utility(
                 p_correct=sc['p_correct'],
@@ -574,27 +608,32 @@ class TutorEngine:
                 uncertainty_bonus=sc['committee']['uncertainty_bonus'],
                 co_error_bonus=(co_rule['boost'] if co_rule else 0.0),
             )
-            ranked.append((util['total'], w['id'], w, sc, util, in_vq, co_rule))
+            assisted_bonus = 0.15 if in_aq else 0.0
+            util['assisted_followup_bonus'] = assisted_bonus
+            util['total'] = round(float(util['total']) + assisted_bonus, 6)
+            ranked.append((util['total'], w['id'], w, sc, util, in_vq, in_aq, co_rule))
 
         # Maximize utility, breaking ties deterministically on word_id
         ranked.sort(key=lambda item: (-round(item[0], 10), item[1]))
-        _, _, word, sc, util, in_vq, co_rule = ranked[0]
+        _, _, word, sc, util, in_vq, in_aq, co_rule = ranked[0]
 
         if category == 'review':
             reason = (
                 f"Selected for review targeting the Learning Zone (p={sc['p_correct']*100:.0f}%, "
-                f"half-life {sc['half_life_label']}, est. think time {sc['cognitive_load']['expected_seconds']}s, "
+                f"half-life {sc['half_life_label']}, est. exercise RT proxy {sc['cognitive_load']['expected_seconds']}s, "
                 f"{sc['dt_label'].lower()})."
             )
         else:
             reason = (
-                f"Selected new Spanish word near optimal difficulty (p={sc['p_correct']*100:.0f}%, "
+                f"Selected new Spanish word near target Learning Zone (p={sc['p_correct']*100:.0f}%, "
                 f"{sc['committee']['consensus_label'].lower()})."
             )
         if fallback:
             reason = f'Planned "{requested}" pool depleted; switched cleanly to "{category}". ' + reason
         if in_vq:
             reason = 'Prioritized (+0.35 bonus) from your Visual Review Queue. ' + reason
+        if in_aq:
+            reason = 'Prioritized (+0.15 bonus) for unassisted check after prior hint use. ' + reason
         if co_rule:
             reason += f" Apriori co-error link: {co_rule['text']}"
 
@@ -879,7 +918,8 @@ class TutorEngine:
         hint_used = int(hint_level) > 0
         q_start = question.get('question_started_at') or question['started_at']
         elapsed_q = max(0.0, now - float(q_start))
-        slam_updated = actual_fmt in (TEXT, LISTEN)
+        slam_updated = (actual_fmt in (TEXT, LISTEN)) and (not bool(assisted_correct))
+        raw_correct = int(bool(correct) or bool(assisted_correct) or bool(passed_on_retry))
 
         attempt = {
             'id': question['id'],
@@ -893,6 +933,7 @@ class TutorEngine:
             'category': question['category'],
             'submitted': submitted_label,
             'correct': int(correct),
+            'raw_correct': raw_correct,
             'outcome_kind': outcome_kind,
             'hint_used': hint_used,
             'hint_level': int(hint_level),
@@ -922,13 +963,21 @@ class TutorEngine:
             state['visual_review_queue'].remove(word['id'])
             attempt['after_visual_review'] = True
 
+        assisted_queue = state.setdefault('assisted_review_queue', [])
+        if assisted_correct:
+            if word['id'] not in assisted_queue:
+                assisted_queue.append(word['id'])
+        elif word['id'] in assisted_queue:
+            assisted_queue.remove(word['id'])
+            attempt['after_assisted_hint'] = True
+
         updated_history, _ = self.histories(state)
         history_after = self.history_snapshot(updated_history, wk, actual_fmt)
         attempt['history_after'] = history_after
 
         session['answers'].append(attempt['id'])
         session['word_counts'][word['id']] = session['word_counts'].get(word['id'], 0) + 1
-        if not correct:
+        if not correct and not assisted_correct:
             session['wrong_counts'][word['id']] = session['wrong_counts'].get(word['id'], 0) + 1
         session['position'] += 1
         session['pending'] = None
@@ -936,6 +985,7 @@ class TutorEngine:
         expected_es = word['target_word']
         state['feedback'] = {
             'correct': int(correct),
+            'raw_correct': raw_correct,
             'outcome_kind': outcome_kind,
             'hint_used': hint_used,
             'hint_level': int(hint_level),
@@ -1450,6 +1500,7 @@ class TutorEngine:
                 'topics': state['topics'],
                 'demo_time_offset_days': float(state.get('demo_time_offset_days', 0.0)),
                 'demo_sandbox_active': bool(state.get('is_demo_sandbox', False)),
+                'legacy_v1_archive': bool(state.get('legacy_v1_archive', False)),
             },
             'intro_card': copy.deepcopy(state.get('intro_card')) if state.get('stage') == 'intro' else None,
             'visual': visual,

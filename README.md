@@ -1,60 +1,45 @@
-# LexiPath — Data Mining Midterm Projesi
+# LexiPath v2 — Multimodal Adaptive Language Tutoring System (`EN -> ES`)
 
-Açıklanabilir İngilizce kelime öğretimi: **Denetimli cevap tahmini (LR12)**, **Denetimsiz performans örüntüsü (K-Means, k=4)** ve **hedefe özgü öğretim döngüsü**.
+**English-to-Spanish (`EN -> ES`)** uyarlamalı dil öğrenme ve veri madenciliği sistemi: **`100` İspanyolca kelime (`6` konu)**, **`4` modalite** (`Write`, `Listen`, `Speak`, `Visual`), **`500` gerçek Duolingo SLAM `es_en` öğrencisi** üzerinde sıfırdan eğitilmiş/çıkarılmış çok görevli ML & Veri Madenciliği çekirdeği ve yerel **`faster-whisper tiny` + `MFCC-DTW` + `359-D CV k-NN`** algı katmanı.
 
-## Grup Üyeleri
-- **Eren Hasan Katırcıoğlu** — `240201037`
-- **Mehmet Ertuğrul Ünal** — `240201010`
-- **Hasan Yunus Zengin** — `240201038`
-- **Ömer Gökalp** — `240201053`
-- **Mustafa Kemal Bozkurt** — `240201018`
+> Not: Ara sınav (`v1 TR -> EN`, `LR12` + 48 kelime + `/pilot`) arşivi [output/submission/LexiPath_Midterm.zip](output/submission/LexiPath_Midterm.zip) ve [src/pilot.py](src/pilot.py) içinde salt-okunur korunmaktadır.
 
 ---
 
-## 1. Sunum Bilgisayarında Hızlı Kurulum ve Çalıştırma (Windows)
+## 1. Hızlı Kurulum ve Çalıştırma (Windows)
 
-Projeyi klonladıktan sonra sunum yapılacak bilgisayarda:
+1. **`Kurulum.cmd`** (ilk seferde internet erişimiyle çalıştırın):
+   - `.venv` (Python 3.13) ortamını oluşturur, `requirements-v2.txt` paketlerini kurar ve `src/setup_v2_offline.py --download-if-missing` ile `faster-whisper tiny` ağırlıklarını yerel önbelleğe indirip tüm V2 model dosyalarını doğrular.
+2. **`Baslat.cmd`** (sonraki tüm çalıştırmalarda tamamen çevrimdışı):
+   - Arka planda `http://127.0.0.1:8765` sunucusunu açar, V2 `/api/health` denetimini yapar ve tarayıcıyı başlatır.
 
-1. **`Kurulum.cmd`** dosyasına çift tıklayın (veya terminalde çalıştırın).
-   - Otomatik olarak `.venv` sanal ortamını oluşturur ve `requirements-lock.txt` bağımlılıklarını kurar.
-2. **`Baslat.cmd`** dosyasına çift tıklayın.
-   - Arka planda yerel sunucuyu başlatır ve tarayıcıda `http://127.0.0.1:8765` adresini açar.
-   - **48 kelimelik ana uygulama:** `http://127.0.0.1:8765/`
-   - **4 kelimelik öğretim döngüsü pilotu:** `http://127.0.0.1:8765/pilot`
-
-### Sunumda Hazır "Ayşe" Sentetik Örneğini Açmak İçin
-Sunum sırasında sıfırdan 16+16 soru çözmekle vakit kaybetmemek için, rapordaki **Grup 3** atamasını ve öğretim ekranlarını içeren sentetik öğrenciyi doğrudan ana veritabanına şu komutla ekleyebilirsiniz:
-
+### Doğrulama ve Testler
 ```powershell
-.\.venv\Scripts\python.exe src\demo_scenario.py --db data\prototype\PROTOTYPE_students.sqlite3
+node --check web/static/app.js
+.\.venv\Scripts\python.exe -m unittest discover -s src -p "test_*.py" -v
+.\.venv\Scripts\python.exe src\setup_v2_offline.py
+.\.venv\Scripts\python.exe src\build_v2_submission.py --dry-run
 ```
-Komutun çıktısında verilen `/pilot?run=...` adresini `http://127.0.0.1:8765/pilot?run=...` olarak açtığınızda doğrudan **8 metin + 8 dinleyerek yazma kaydı tamamlanmış, Grup 3 atanmış ve çalışma önerisi üretilmiş** ekran gelir.
-
-### Testleri Çalıştırmak İçin
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s src -p "test_*.py"
-```
-*(56 birim ve entegrasyon testinin tamamı ~3 saniyede geçer.)*
 
 ---
 
-## 2. Ekip İçin Sunuma Hazırlık ve Okuma Sırası (27 Kasım, 14:40 — B-Yunus Emre)
+## 2. Mimari ve Model Kökeni Özeti
 
-Sunumda her grup üyesi projenin tamamından sorumludur. Lütfen şu sırayla inceleyin:
-
-1. **[team_notes/SUNUM_PROVASI.txt](team_notes/SUNUM_PROVASI.txt)** — 7 dakikalık anlatım akışı, hocanın sorabileceği soruların net cevapları ve canlı kod değişikliği noktaları.
-2. **[team_notes/DIYAGRAM_SAVUNMASI.txt](team_notes/DIYAGRAM_SAVUNMASI.txt)** — 1 dakikada ML blok diyagramı savunması (neden LR denetimli, neden K-Means denetimsiz) ve beklenen 3 kritik soru.
-3. **[output/pdf/LexiPath_Midterm_Raporu.pdf](output/pdf/LexiPath_Midterm_Raporu.pdf)** (Türkçe, 33 sayfa) ve **[output/pdf/LexiPath_Midterm_Report_EN.pdf](output/pdf/LexiPath_Midterm_Report_EN.pdf)** (İngilizce, 33 sayfa).
-4. **[notebooks/LexiPath_Experiments.ipynb](notebooks/LexiPath_Experiments.ipynb)** — Çalıştırılmış 7 hücreli deney ve grafik üretim defteri (VS Code veya Jupyter ile açılabilir).
+- **Sıfırdan `slam_es_en_500` Üzerinde Eğitilenler:**
+  - `HistGradientBoostingClassifier` (ceteris-paribus `monotonic_cst=-1` on `dt`, `DEV Log-Loss=0.4026`, blind `TEST Log-Loss=0.4060` vs `v1_lr12 0.4192`)
+  - `Extended HLR` (hatırlama yarı ömrü $h$) + `MLP` + `RandomForest` (canlı **4 modelli komite anlaşmazlığı** $\sigma$, `24.7 ms`)
+  - `HistGradientBoostingRegressor` (kaynak alıştırma süresi proxy'si / `Exercise RT Proxy`, `DEV ρ=0.411`)
+  - `ElasticNet` (soğuk başlangıç İspanyolca kelime zorluğu, 785 kelime 5-fold CV `ρ=0.365`)
+  - `K-Means (k=3)` + `GMM` + `PCA` + `Isolation Forest` (6D davranışsal profilleme) & `Apriori` (`566` eş-hata kuralı, blind `TEST` `1.189×` risk oranı)
+- **Yerel Sinyal & Görsel İşleme (SLAM Dışı):** `359-D HSV+HOG+RGB+Hu` + Cosine k-NN görsel çeldirici seçici, `13-coeff MFCC-DTW` akustik benzerlik (`>= 0.35` akustik eşik).
+- **Dış Hazır Algı Omurgası:** `faster-whisper tiny` (`language="es"`, `local_files_only=True`).
 
 ---
 
-## 3. Sunumda İstenebilecek Canlı Kod Değişiklikleri (Hızlı Harita)
+## 3. Ana Belgeler ve Çıktılar
 
-| İstenebilecek Değişiklik | Dosya ve Satır / Konum | Açıklama |
-|---|---|---|
-| **Pilot bekleme süresini (24 saat) kısaltma** | `src/pilot.py` → `DELAY_SECONDS = 24*60*60` (satır 14) | Örneğin `10` (10 saniye) yapılırsa gecikmeli kontrol 10 sn sonra canlıda açılır. |
-| **Destekli denemedeki hata açıklamasını değiştirme** | `src/pilot.py` → `support_explanation()` | Yazma, tanıma ve dinleme için üretilen geri bildirim metinleri. |
-| **Çalışma önerisi (`pattern_guidance`) metnini veya kuralını değiştirme** | `src/learning_evidence.py` → `pattern_guidance()` | Son 6 metin ve 6 dinleme oranına göre öneri üreten fonksiyon. |
-| **Ana uygulamada tur soru dağılımı (3 metin + 3 dinleme veya 4 tekrar + 2 yeni)** | `src/tutor_engine.py` → `prepare_question()` (satır 167–168) | `mode = TEXT if position % 2 == 0 else LISTEN` ve `requested = ['review', 'review', 'new', ...]` |
-| **K-Means profil penceresi eşiği (`WINDOW = 6`)** | `src/profiles.py` → `WINDOW = 6` (satır 7) | Not: Tam küme merkezlerini yeniden eğitmek gerekirse `prepare_profiles.py` ardından `train_kmeans.py` çalıştırılır. |
+- [docs/requirements_v2.md](docs/requirements_v2.md) — Gereksinimler ve RTM izlenebilirlik matrisi (`FR-01..12`, `NFR-01..06`, `MLR-01..12`)
+- [docs/kademe_1_final_report.md](docs/kademe_1_final_report.md) — Kademe 1 ve 7+7 algoritma benchmark + blind `TEST` raporu
+- [docs/kademe_2_report.md](docs/kademe_2_report.md) — Kademe 2 çok görevli regresyonlar, Apriori kuralları ve 3 parçalı köken raporu
+- `outputs/v2_diagrams/01..06_*.{svg,png}` — 6 adet mimari ve ML diyagramı
+- `src/build_v2_submission.py` — V2 temiz teslim arşivi (`output/submission/LexiPath_v2_Final.zip`) oluşturucu

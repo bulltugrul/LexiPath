@@ -15,10 +15,10 @@
       ],
       "svg_file": "01_system_architecture_and_requirements.svg",
       "png_file": "01_system_architecture_and_requirements.png",
-      "bytes_svg": 31713,
-      "bytes_png": 706795,
-      "sha256_svg": "065474dca71d26e952da923bada1699e0fd88b5c32bd9934b3b499b517ce2995",
-      "sha256_png": "b83f249c365764019307fa5491c1d6eac9b456d15fd2847c6a966d36d8239f64"
+      "bytes_svg": 31717,
+      "bytes_png": 713053,
+      "sha256_svg": "403b5bb94694fb77907f02c230e5b6dcb8d80c3ae92a0fe2106df9a96f9daade",
+      "sha256_png": "6d479d0dc93cc454f0cd446c79a5f5955fa22819e7089e66895db46d9e546a84"
     },
     {
       "id": "02_supervised_benchmark",
@@ -36,7 +36,7 @@
       "png_file": "02_supervised_7_benchmark_and_forgetting.png",
       "bytes_svg": 84411,
       "bytes_png": 526614,
-      "sha256_svg": "bf4a2acb38c09793299ec8bb2d598a9ea24307720292509ab66be0558f0c0871",
+      "sha256_svg": "bddb50f65ac8ae3fddf91934b216f667e180b150142c87312486c88180478944",
       "sha256_png": "c658c4f0db6385f7a391da722131f2c9f663c51f67cc668544e8ea85e7f6845e"
     },
     {
@@ -51,7 +51,7 @@
       "png_file": "03_unsupervised_7_methods_pca_grid.png",
       "bytes_svg": 1960687,
       "bytes_png": 1873007,
-      "sha256_svg": "0197d5cb1210ae6bc74957b8f54302bb2d9ce9778b3faa5485069a28c8843fc8",
+      "sha256_svg": "ad86584fcbe28b0be8e4f752110d3442240a17f7b49c352e5ab9824e7c9c15a8",
       "sha256_png": "b6b428666ff4fa9ca53da92d773c882d2c88edc32a12793ce92b2e96dd6f8a8d"
     },
     {
@@ -67,7 +67,7 @@
       "png_file": "04_ward_dendrogram_and_selection_curves.png",
       "bytes_svg": 76681,
       "bytes_png": 510649,
-      "sha256_svg": "0745e944246f3f15b9c5cc6444217a8621d3b728780e1a1e57e248ae2527056c",
+      "sha256_svg": "48c58c730b369470b72c58b260286eea3dd1c45109e591bfce59e9255c48b1a9",
       "sha256_png": "0367c097ea3ba2354cb817534734794671dcbe65ebdf2d20c01696b535212107"
     },
     {
@@ -84,22 +84,22 @@
       "png_file": "05_ari_heatmap_and_visual_similarity_map.png",
       "bytes_svg": 65086,
       "bytes_png": 365898,
-      "sha256_svg": "0a0de94ee68a2f6e0f0b0bb182885a32577e51f10e588407129b6053d92a600e",
+      "sha256_svg": "c7eabf160085975f7ecdb3cdc3d93d2cefa554125c3a2108865d2ea1dbda0ffa",
       "sha256_png": "1447a92875af48dab5c1a72b39e64629ae60d6a71cbbfdf19dfeb8bee962de50"
     },
     {
       "id": "06_kademe2_multitask_ml",
       "title": "Kademe 2 Multi-Task ML & Apriori Co-Error Mining",
-      "subtitle": "Cognitive Load RT Regression, Cold-Start Linguistics, 4-Model Ensemble Uncertainty, and Apriori Rules.",
+      "subtitle": "Exercise RT Proxy Regression, Cold-Start Linguistics, 4-Model Committee Disagreement, and Apriori Rules.",
       "requirements_covered": [
         "MLR-09..12"
       ],
       "svg_file": "06_kademe2_multitask_ml_and_apriori.svg",
       "png_file": "06_kademe2_multitask_ml_and_apriori.png",
-      "bytes_svg": 93926,
-      "bytes_png": 452309,
-      "sha256_svg": "14591266455dbfe6270b26259671aac19f795cbf920150523b1a4915c3610560",
-      "sha256_png": "c0398c498304ce599c572db37d9be7fcaf2b81c10966d0791843d09fa7762840"
+      "bytes_svg": 93938,
+      "bytes_png": 458361,
+      "sha256_svg": "6c29ba6a68b5653b858e7a6c77900853056a6a59fce479a1c7818d0a502015f6",
+      "sha256_png": "fbbf48f4eeb209e16ecc35f95648096cb19e0cb4a8efde5e40bda06f0663687c"
     }
   ]
 }

@@ -284,17 +284,20 @@ def create_app(db_path=None):
             'input_fields': ACTIVE_FEATURES,
             'model_provenance': {
                 'trained_from_scratch_on_slam_es_en_500': [
-                    'HistGradientBoostingClassifier (recall P(correct | dt), monotonic dt=-1)',
+                    'HistGradientBoostingClassifier (canonical recall P(correct | dt), monotonic ceteris-paribus dt=-1)',
                     'Extended HLR (decay half-life h)',
-                    'MLP & Random Forest (active 4-model ensemble uncertainty committee)',
-                    'HistGradientBoostingRegressor (Cognitive Load / expected think time)',
-                    'ElasticNet Regressor (cold-start Spanish linguistic word difficulty)',
-                    'Apriori Co-Error Association Rules (566 directional rules)',
-                    'K-Means (k=3), GMM (full cov), PCA (6D), Isolation Forest (outliers)',
-                    '359-D HSV+HOG+RGB+Hu Visual Descriptors + Cosine k-NN',
+                    'MLP & Random Forest (active 4-model committee disagreement)',
+                    'HistGradientBoostingRegressor (Exercise Response-Time Proxy regression on 93,458 SLAM RT rows)',
+                    'ElasticNet Regressor (cold-start Spanish orthographic/phonotactic difficulty across 785 TRAIN words)',
+                    'Apriori Co-Error Association Rules (566 directional rules mined from 500 TRAIN error baskets)',
+                    'K-Means (k=3), GMM (full cov), PCA (6D), Isolation Forest (outliers) on SLAM 6D snapshots',
+                ],
+                'local_signal_and_vision_pipelines': [
+                    '359-D HSV+HOG+RGB+Hu Visual Descriptors + Cosine k-NN (computed on 100 local Spanish SVGs, non-SLAM)',
+                    '13-coeff MFCC-DTW acoustic similarity (computed against 100 local Spanish reference WAVs, non-SLAM)',
                 ],
                 'external_pretrained_perception_backbone': [
-                    'faster-whisper tiny (zero-shot Spanish ASR) paired with our 13-coeff MFCC-DTW acoustic grader',
+                    'faster-whisper tiny (external pre-trained zero-shot Spanish ASR; offline weights provisioned once via setup_v2_offline.py)',
                 ],
             },
             'supervised_summary': {

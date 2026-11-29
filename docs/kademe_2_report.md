@@ -5,24 +5,23 @@
 
 ---
 
-## 1. Model Provenance Clarification (Course Integrity)
+## 1. Model Provenance Clarification (3 Explicit Categories)
 
 | Category | Active Component | Provenance |
 | :--- | :--- | :--- |
-| **Trained From Scratch (`slam_es_en_500` Supervised)** | `HistGradientBoostingClassifier` (`dt=-1`), `Extended HLR`, `MLP`, `RandomForest` (4-model committee) | Trained strictly on `273,308` real Duolingo SLAM `TRAIN` targets |
-| **Trained From Scratch (`slam_es_en_500` Supervised Regressors)** | `HistGradientBoostingRegressor` (Cognitive Load RT), `ElasticNet` (Linguistic Word Difficulty) | Trained strictly on `93,458` real Duolingo response times & `785` word accuracies |
-| **Mined / Fit From Scratch (`slam_es_en_500` + Local Visuals)** | `K-Means (k=3)`, `GMM`, `PCA`, `Isolation Forest`, `Apriori Co-Error Rules`, `359-D CV k-NN`, `MFCC-DTW` | Extracted/fit purely from local `TRAIN` trajectories and `100` local assets |
-| **External Pre-trained Perception Backbone** | `faster-whisper tiny` (`language="es"`) | External zero-shot Spanish speech-to-text perception engine combined with our `MFCC-DTW` scorer |
+| **Trained / Mined From Scratch (`slam_es_en_500`)** | `HistGradientBoostingClassifier`, `Extended HLR`, `MLP`, `RandomForest` (4-model committee); `HistGradientBoostingRegressor` (Exercise RT Proxy); `ElasticNet` (Cold-Start Difficulty); `K-Means`, `GMM`, `PCA`, `Isolation Forest`, `Apriori` | Fit/trained strictly on `slam_es_en_500` `TRAIN` exercises (`273,308` targets / `93,458` RT rows / `785` words / `500` baskets) |
+| **Local Signal & Vision Pipelines (Non-SLAM)** | `359-D HSV+HOG+RGB+Hu + Cosine k-NN`, `13-coeff MFCC-DTW` | Extracted purely from the `100` local Spanish `.svg` / `.wav` catalog assets (not trained on Duolingo SLAM) |
+| **External Pre-trained Perception Backbone** | `faster-whisper tiny` (`language="es"`) | External zero-shot Spanish ASR (`local_files_only=True` at runtime after one-time `setup_v2_offline.py` provisioning) gated by a `0.35` acoustic DTW floor |
 
 ---
 
 ## 2. Kademe 2 Multi-Task ML & Data Mining Results (`DEV` + Single-Shot Blind `TEST`)
 
-### A. Cognitive Load / Expected Response-Time Regression (`MLR-09`)
-Predicts causal pre-answer `log(1 + elapsed_seconds)` across valid response times (`0 < rt <= 300s`):
+### A. Exercise Response-Time Proxy Regression (`MLR-09`)
+Predicts causal pre-answer `log(1 + elapsed_seconds)` across source exercise response times (`0 < rt <= 300s`):
 - **`DEV` (`13,642` exercises)**: Winner **`hist_gbdt_reg`** (`RMSE_log = 0.6095`, `MAE = 7.49s`, **`Spearman ρ = 0.4114`**) vs `Ridge` (`ρ = 0.2228`), `DecisionTreeRegressor` (`ρ = 0.2869`), `RandomForestRegressor` (`ρ = 0.3672`).
 - **Blind `TEST` (`13,681` exercises)**: `RMSE_log = 0.6359`, `MAE = 8.01s`, **`Spearman ρ = 0.3677`**.
-- **Runtime UX**: Surfaces `Est. Think Time: ~X.Xs (low/moderate/high)` badge on the Question Card and adds `+0.10 * hesitation_score` to Review urgency.
+- **Runtime UX**: Surfaces `Est. Exercise RT Proxy: ~X.Xs (low/moderate/high)` badge on the Question Card and adds `+0.10 * hesitation_score` to Review urgency.
 
 ### B. Cold-Start Linguistic Word Difficulty Regression (`MLR-10`)
 Trained across `785` `slam_es_en_500` `TRAIN` words (`wc >= 15`) using `9` intrinsic Spanish orthographic/phonotactic features:

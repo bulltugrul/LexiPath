@@ -15,6 +15,7 @@ WHISPER_CACHE = ROOT / 'outputs/v2_models/whisper_cache'
 AUDIO_DIR = ROOT / 'web/static/audio_es'
 SAMPLE_RATE = 16000
 MAX_AUDIO_SECONDS = 12.0
+MIN_ACOUSTIC_PASS = 0.35
 SPANISH_ARTICLES = ('el ', 'la ', 'los ', 'las ', 'un ', 'una ', 'unos ', 'unas ')
 
 
@@ -213,17 +214,21 @@ class SpeechScorer:
     def _has_local_cache(self) -> bool:
         return any(self.cache_dir.glob('models--*--faster-whisper-*'))
 
-    def ensure_model_loaded(self, local_files_only: bool | None = None):
+    def ensure_model_loaded(self, local_files_only: bool = True):
         if self._model is not None:
             return self._model
+        if local_files_only and not self._has_local_cache():
+            raise RuntimeError(
+                'Offline faster-whisper weights are missing. Run '
+                '"python src/setup_v2_offline.py --download-if-missing" once with internet access.'
+            )
         from faster_whisper import WhisperModel
-        only_local = self._has_local_cache() if local_files_only is None else local_files_only
         self._model = WhisperModel(
             self.model_size,
             device='cpu',
             compute_type='int8',
             download_root=str(self.cache_dir),
-            local_files_only=only_local,
+            local_files_only=local_files_only,
         )
         return self._model
 
@@ -275,10 +280,19 @@ class SpeechScorer:
         combined = 0.65 * transcript_score + 0.35 * acoustic_score
         if transcript_score < 0.55:
             combined = min(combined, 0.55)
-        passed = bool((transcript_score >= 0.80) or (transcript_score >= 0.65 and combined >= 0.72))
+        asr_matched = bool((transcript_score >= 0.80) or (transcript_score >= 0.65 and combined >= 0.72))
+        acoustic_passed = bool(acoustic_score >= MIN_ACOUSTIC_PASS)
+        passed = bool(asr_matched and acoustic_passed)
 
-        if passed:
-            fb = f'Great pronunciation! Heard "{transcript_raw or expected_word}".'
+        if passed and acoustic_score >= 0.60:
+            fb = f'Clear word & acoustic match! Heard "{transcript_raw or expected_word}".'
+        elif passed:
+            fb = f'Word recognized with acceptable acoustic match ({acoustic_score*100:.0f}%). Heard "{transcript_raw or expected_word}".'
+        elif asr_matched and not acoustic_passed:
+            fb = (
+                f'Word recognized by ASR ("{transcript_raw}"), but acoustic similarity '
+                f'({acoustic_score*100:.0f}%) fell below the 35% floor. Replay the model and try again.'
+            )
         elif transcript_score >= 0.55:
             fb = f'Close! Heard "{transcript_raw}". Listen once more to "{expected_word}" and stress the vowels cleanly.'
         else:
@@ -286,6 +300,8 @@ class SpeechScorer:
 
         return {
             'passed': passed,
+            'asr_matched': asr_matched,
+            'acoustic_passed': acoustic_passed,
             'pronunciation_score': round(float(combined), 4),
             'transcript': transcript_raw,
             'expected': expected_word,

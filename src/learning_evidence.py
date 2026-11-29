@@ -110,7 +110,7 @@ def attempt_summary(attempts, words, topics):
                 'label': (
                     'Priority review: >=2 misses in last 3 attempts'
                     if wrong >= 2
-                    else 'Consistent mastery: 3/3 recent correct'
+                    else 'Strong recent streak: 3/3 recent prompts correct'
                 ),
             })
     return {

@@ -253,7 +253,7 @@ function renderOnboarding() {
       <div class="topic-grid">${topicCards}</div>
       <div class="action-row">
         <button type="button" class="primary-button" id="start-btn">Start 12-Question Diagnostic</button>
-        <p class="hint">100% local offline execution · Blind Duolingo test partition untouched.</p>
+        <p class="hint">100% local offline execution (after one-time setup) · Blind Duolingo TEST evaluated once &amp; frozen.</p>
       </div>
       ${resumeHtml}
     </div>`;
@@ -430,7 +430,7 @@ function renderPredictionBox(q) {
         <span class="meta-chip">Interval Δt: ${esc(p.dt_label)}</span>
         <span class="meta-chip">Half-Life h: ${esc(p.half_life_label)}</span>
         ${p.prediction_scope === 'transfer_proxy' ? `<span class="meta-chip">${esc(p.prediction_scope_label || 'Transfer Proxy')}</span>` : ''}
-        ${cog.expected_seconds !== undefined ? `<span class="meta-chip">Est. Think Time: ~${Number(cog.expected_seconds).toFixed(1)}s (${esc(cog.hesitation_risk)})</span>` : ''}
+        ${cog.expected_seconds !== undefined ? `<span class="meta-chip">Est. Exercise RT Proxy: ~${Number(cog.expected_seconds).toFixed(1)}s (${esc(cog.hesitation_risk)})</span>` : ''}
         ${com.consensus_label ? `<span class="meta-chip">${esc(com.consensus_label)} (σ=${Number(com.epistemic_std || 0).toFixed(3)})</span>` : ''}
         <span class="meta-chip">${esc(prevLbl)}</span>
         <span class="meta-chip">Utility U=${Number(ut.total || 0).toFixed(3)}</span>
@@ -480,7 +480,7 @@ function renderHintAndSupportControls(q) {
     <div class="hint-box">
       <strong>Unlocked Hints (${hint.level}/${hint.max_level})</strong>
       <ul>${items.map((it) => `<li><span class="hint-tag">${esc(it.label)}:</span> ${esc(it.text)}</li>`).join('')}</ul>
-      <small class="small-copy" style="display:block;margin-top:4px;color:#92400e">Hint active — logged as assisted recall (0 in ML history) so LexiPath checks unassisted recall later.</small>
+      <small class="small-copy" style="display:block;margin-top:4px;color:#92400e">Hint active — logged separately as assisted practice (does not add a miss to SLAM history); LexiPath schedules an unassisted check later.</small>
     </div>` : '';
 
   return `
@@ -609,7 +609,7 @@ function renderFeedbackCard(data) {
     statusNoteHtml = '<div class="hint-banner">Logged as a first-attempt miss (0) in ML history for honest review scheduling while letting you finish once pronounced correctly.</div>';
   } else if (assistedPass) {
     titleText = 'Correct (with hint)';
-    statusNoteHtml = '<div class="hint-banner">Logged as assisted recall (0 in ML history) so LexiPath checks unassisted recall later.</div>';
+    statusNoteHtml = '<div class="hint-banner">Logged separately as assisted practice (does not add a fake miss to SLAM history); LexiPath schedules an unassisted check later.</div>';
   } else if (typedFallback) {
     titleText = 'Typed spelling fallback recorded (not counted as speaking pass)';
     statusNoteHtml = `<div class="hint-banner">${f.typed_fallback_matched ? 'Spelling matched cleanly, but typed fallbacks without microphone audio are not logged as a spoken pass or Text/Listen SLAM history.' : 'Typed fallback did not match the target spelling and is not counted as a spoken pass.'}</div>`;
@@ -1079,19 +1079,21 @@ async function openHowItWorks() {
       </p>
       <div class="how-metrics-grid">
         <div class="metric-tile"><small>Winner Log-Loss (DEV)</small><strong>${hgbDev.log_loss.toFixed(4)}</strong><small>vs v1 LR12: ${lrDev.log_loss.toFixed(4)} · Batch-100: ${hgbLat.toFixed(2)} ms</small></div>
-        <div class="metric-tile"><small>Cognitive Load Regressor</small><strong>ρ = ${Number(cogDev.spearman_r || 0).toFixed(3)}</strong><small>${esc(k2.cognitive_load?.winner || 'hist_gbdt_reg')} · MAE ${Number(cogDev.mae_seconds || 0).toFixed(2)}s</small></div>
-        <div class="metric-tile"><small>4-Model Active Ensemble</small><strong>${Number(comSum.batch100_median_ms || 0).toFixed(1)} ms</strong><small>Uncertainty vs Err ρ = ${Number(comSum.spearman_std_vs_error || 0).toFixed(3)}</small></div>
+        <div class="metric-tile"><small>Exercise RT Proxy Regressor</small><strong>ρ = ${Number(cogDev.spearman_r || 0).toFixed(3)}</strong><small>${esc(k2.cognitive_load?.winner || 'hist_gbdt_reg')} · MAE ${Number(cogDev.mae_seconds || 0).toFixed(2)}s</small></div>
+        <div class="metric-tile"><small>4-Model Committee Spread</small><strong>${Number(comSum.batch100_median_ms || 0).toFixed(1)} ms</strong><small>Disagreement vs Err ρ = ${Number(comSum.spearman_std_vs_error || 0).toFixed(3)}</small></div>
         <div class="metric-tile"><small>Apriori &amp; Cold-Start Reg</small><strong>${apr.total_rules || 0} rules</strong><small>Ling. Diff. MAE ${Number(lingCv.mae || 0).toFixed(3)} (ρ=${Number(lingCv.spearman_r || 0).toFixed(2)})</small></div>
       </div>
       <div class="panel" style="margin-top:16px">
-        <h2>Model Provenance: Trained From Scratch vs. External Pre-trained Perception</h2>
+        <h2>Model Provenance: SLAM Models vs. Local Signal Pipelines vs. External ASR</h2>
         <div class="trace-cols" style="margin-top:8px">
           <div>
-            <strong>Trained / Mined Directly on slam_es_en_500 &amp; Local Visuals:</strong>
+            <strong>Trained / Mined Directly on slam_es_en_500:</strong>
             <ul class="small-copy">${(prov.trained_from_scratch_on_slam_es_en_500 || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
           </div>
           <div>
-            <strong>External Pre-trained Perception Backbone:</strong>
+            <strong>Local Signal &amp; Vision Pipelines (Non-SLAM):</strong>
+            <ul class="small-copy">${(prov.local_signal_and_vision_pipelines || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+            <strong style="display:block;margin-top:10px">External Pre-trained Perception Backbone:</strong>
             <ul class="small-copy">${(prov.external_pretrained_perception_backbone || prov.external_pretrained_backbone || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
           </div>
         </div>

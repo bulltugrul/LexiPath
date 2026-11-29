@@ -59,16 +59,22 @@ class TestUXPedagogyUpgrades(unittest.TestCase):
         self.assertEqual(h2['question']['hint']['level'], 2)
         self.assertEqual(len(h2['question']['hint']['items']), 2)
 
-        # Answering correctly AFTER hints logs honest 0 in ML history + assisted_correct=True
+        # Answering correctly AFTER hints logs separate assisted practice (does not pollute SLAM miss count)
         wid = self.store.get(lid)['session']['pending']['word_id']
         ans = self.client.post(
             f'/api/learners/{lid}/answer',
             json={'question_id': q['id'], 'answer': self.engine.words[wid]['target_word']},
         ).get_json()
         self.assertEqual(ans['feedback']['correct'], 0)
+        self.assertEqual(ans['feedback']['raw_correct'], 1)
         self.assertTrue(ans['feedback']['hint_used'])
         self.assertTrue(ans['feedback']['assisted_correct'])
+        self.assertFalse(ans['feedback']['slam_history_updated'])
         self.assertEqual(ans['feedback']['outcome_kind'], 'assisted_hint')
+        self.assertEqual(ans['feedback']['history_update']['after']['general']['count'], 0)
+        st_after = self.store.get(lid)
+        self.assertIn(wid, st_after['assisted_review_queue'])
+        self.assertEqual(st_after['session']['wrong_counts'].get(wid, 0), 0)
 
         # Next prompt (listen): test progressive hints + "I don't know"
         nxt = self.client.post(f'/api/learners/{lid}/next').get_json()
