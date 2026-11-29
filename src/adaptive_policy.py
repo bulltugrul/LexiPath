@@ -22,8 +22,25 @@ VISUAL = 'visual'
 ALL_MODALITIES = (TEXT, LISTEN, SPEAK, VISUAL)
 
 
+_SPANISH_ARTICLES_SET = {'el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas'}
+_ARTICLE_GROUPS = {
+    'el': 'masc_sg',
+    'un': 'masc_sg',
+    'la': 'fem_sg',
+    'una': 'fem_sg',
+    'los': 'masc_pl',
+    'unos': 'masc_pl',
+    'las': 'fem_pl',
+    'unas': 'fem_pl',
+}
+_SEMANTIC_ACCENT_PAIRS = {
+    'papa': 'papá',
+    'papá': 'papa',
+}
+
+
 def evaluate_spanish_text_answer(submitted: str, word: dict) -> dict:
-    """Grade typed Spanish answer with accent-folding and 1-letter typo coaching."""
+    """Grade typed Spanish answer with article validation, minimal-pair protection, accent folding, and typo coaching."""
     raw_sub = submitted.strip().lower().strip('.,!?;:"\'¡¿ ')
     target_word = str(word['target_word']).strip()
     article = str(word.get('article') or '').strip()
@@ -37,19 +54,43 @@ def evaluate_spanish_text_answer(submitted: str, word: dict) -> dict:
             'hint': None,
         }
 
-    norm_sub = strip_spanish_article(submitted)
+    tokens = raw_sub.split()
+    typed_art = tokens[0] if (len(tokens) >= 2 and tokens[0] in _SPANISH_ARTICLES_SET) else None
+    raw_stem = ' '.join(tokens[1:]) if typed_art else raw_sub
+    norm_stem = normalize_spanish_text(raw_stem)
     norm_sub_full = normalize_spanish_text(submitted)
     norm_target = normalize_spanish_text(target_word)
 
-    if norm_sub == norm_target or norm_sub_full == norm_target:
+    # Reject conflicting gender/number Spanish article (e.g., "el mesa" for "la mesa")
+    if typed_art and article and norm_stem == norm_target:
+        exp_grp = _ARTICLE_GROUPS.get(article.lower())
+        got_grp = _ARTICLE_GROUPS.get(typed_art)
+        if exp_grp and got_grp and exp_grp != got_grp:
+            return {
+                'correct': 0,
+                'match_kind': 'article_mismatch',
+                'hint': f'Wrong Spanish article ("{typed_art}"). Expected "{article} {target_word}".',
+            }
+
+    # Protect semantic minimal pairs where an accent changes lexical meaning (e.g., papa vs papá)
+    paired_other = _SEMANTIC_ACCENT_PAIRS.get(raw_target)
+    if paired_other and raw_stem == paired_other:
+        return {
+            'correct': 0,
+            'match_kind': 'accent_meaning_mismatch',
+            'hint': f'Accent changes meaning: "{raw_stem}" is a different word from "{target_word}".',
+        }
+
+    if norm_stem == norm_target or norm_sub_full == norm_target:
+        differs_in_diacritics = raw_stem != raw_target
         return {
             'correct': 1,
-            'match_kind': 'accent_hint',
-            'hint': f'Accepted! Notice the exact Spanish accent spelling: "{target_word}".',
+            'match_kind': 'accent_hint' if differs_in_diacritics else 'exact',
+            'hint': f'Accepted! Notice the exact Spanish accent spelling: "{target_word}".' if differs_in_diacritics else None,
         }
 
     if len(norm_target) >= 4 and (
-        levenshtein_distance(norm_sub, norm_target) == 1
+        levenshtein_distance(norm_stem, norm_target) == 1
         or levenshtein_distance(norm_sub_full, norm_target) == 1
     ):
         return {
@@ -95,22 +136,30 @@ def format_half_life_label(half_life_days: float | None) -> str:
 
 
 def build_diagnostic_plan(catalog: dict, selected_topics: list[str]) -> list[dict]:
-    """Build deterministic 12-question baseline across selected topics (alternating Text/Listen)."""
+    """Build deterministic 12-question baseline cross-balanced across selected topics and Text/Listen formats."""
     by_topic = {
         tid: [w for w in catalog['words'] if w['topic_id'] == tid]
         for tid in selected_topics
     }
     plan = []
     cursors = {tid: 0 for tid in selected_topics}
+    topic_fmt_counts = {tid: {TEXT: 0, LISTEN: 0} for tid in selected_topics}
+    global_fmt_counts = {TEXT: 0, LISTEN: 0}
     t_idx = 0
     while len(plan) < 12:
         tid = selected_topics[t_idx % len(selected_topics)]
         words_in_topic = by_topic[tid]
         pos = cursors[tid]
         if pos < len(words_in_topic):
-            mode = TEXT if len(plan) % 2 == 0 else LISTEN
+            t_cnt = topic_fmt_counts[tid]
+            if t_cnt[TEXT] != t_cnt[LISTEN]:
+                mode = TEXT if t_cnt[TEXT] < t_cnt[LISTEN] else LISTEN
+            else:
+                mode = TEXT if global_fmt_counts[TEXT] <= global_fmt_counts[LISTEN] else LISTEN
             plan.append({'word_id': words_in_topic[pos]['id'], 'format': mode})
             cursors[tid] += 1
+            topic_fmt_counts[tid][mode] += 1
+            global_fmt_counts[mode] += 1
         t_idx += 1
         if t_idx > 120:
             break

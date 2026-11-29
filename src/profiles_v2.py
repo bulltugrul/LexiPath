@@ -72,7 +72,7 @@ def observe_profile_attempt(
 
     if mode == 'reverse_translate':
         history.recent_text.append(c)
-    elif mode in ('listen', 'speak'):
+    elif mode == 'listen':
         history.recent_listen.append(c)
 
     history.word_outcomes[word_key].append(c)

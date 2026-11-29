@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 from pathlib import Path
@@ -26,10 +27,24 @@ def create_app(db_path=None):
     )
     app.extensions['tutor_engine'] = engine
     app.extensions['tutor_store'] = store
+    demo_sandboxes: dict[str, dict] = {}
+    app.extensions['demo_sandboxes'] = demo_sandboxes
     pilot = Pilot(engine)
     pilot_store = LocalStore(store.path.with_name(store.path.stem + '_pilot.sqlite3'), upgrade=pilot.upgrade)
     app.extensions['pilot'] = pilot
     app.extensions['pilot_store'] = pilot_store
+
+    def _get_active_state(learner_id: str) -> dict:
+        if learner_id in demo_sandboxes:
+            return demo_sandboxes[learner_id]
+        return store.get(learner_id)
+
+    def _change_active_state(learner_id: str, action) -> dict:
+        if learner_id in demo_sandboxes:
+            state = demo_sandboxes[learner_id]
+            action(state)
+            return state
+        return store.change(learner_id, action)
 
     def body():
         value = request.get_json(silent=True)
@@ -163,24 +178,24 @@ def create_app(db_path=None):
 
     @app.get('/api/learners/<learner_id>')
     def learner(learner_id):
-        return jsonify(engine.payload(store.get(learner_id)))
+        return jsonify(engine.payload(_get_active_state(learner_id)))
 
     @app.post('/api/learners/<learner_id>/intro-done')
     def intro_done(learner_id):
         data = request.get_json(silent=True) or {}
-        state = store.change(learner_id, lambda s: engine.complete_intro(s, data.get('question_id')))
+        state = _change_active_state(learner_id, lambda s: engine.complete_intro(s, data.get('question_id')))
         return jsonify(engine.payload(state))
 
     @app.post('/api/learners/<learner_id>/hint')
     def hint(learner_id):
         data = body()
-        state = store.change(learner_id, lambda s: engine.request_hint(s, data.get('question_id')))
+        state = _change_active_state(learner_id, lambda s: engine.request_hint(s, data.get('question_id')))
         return jsonify(engine.payload(state))
 
     @app.post('/api/learners/<learner_id>/answer')
     def answer(learner_id):
         data = body()
-        state = store.change(
+        state = _change_active_state(
             learner_id,
             lambda s: engine.answer(
                 s,
@@ -199,25 +214,33 @@ def create_app(db_path=None):
         if not upload or not question_id:
             raise TutorError('Provide both recorded audio file and question_id.')
         raw_bytes = upload.read()
-        state = store.change(learner_id, lambda s: engine.answer_speech(s, question_id, raw_bytes))
+        snap = _get_active_state(learner_id)
+        expected_word, ref_wav = engine.validate_speech_target(snap, question_id)
+        # Expensive Whisper + DTW scoring runs strictly outside SQLite write locks
+        scored = engine.score_speech_bytes(raw_bytes, expected_word, ref_wav)
+        state = _change_active_state(learner_id, lambda s: engine.apply_speech_result(s, question_id, scored))
         return jsonify(engine.payload(state))
 
     @app.post('/api/learners/<learner_id>/demo-time')
     def demo_time_warp(learner_id):
         data = body()
-        state = store.change(
-            learner_id,
-            lambda s: engine.warp_time(s, delta_days=data.get('delta_days'), reset=bool(data.get('reset', False))),
-        )
-        return jsonify(engine.payload(state))
+        if bool(data.get('reset', False)):
+            demo_sandboxes.pop(learner_id, None)
+            return jsonify(engine.payload(store.get(learner_id)))
+        if learner_id not in demo_sandboxes:
+            sandbox = copy.deepcopy(store.get(learner_id))
+            sandbox['is_demo_sandbox'] = True
+            demo_sandboxes[learner_id] = sandbox
+        engine.warp_time(demo_sandboxes[learner_id], delta_days=data.get('delta_days'), reset=False)
+        return jsonify(engine.payload(demo_sandboxes[learner_id]))
 
     @app.post('/api/learners/<learner_id>/next')
     def next_question(learner_id):
-        return jsonify(engine.payload(store.change(learner_id, engine.next_step)))
+        return jsonify(engine.payload(_change_active_state(learner_id, engine.next_step)))
 
     @app.post('/api/learners/<learner_id>/round')
     def new_round(learner_id):
-        state = store.change(learner_id, lambda s: engine.start_session(s, diagnostic=False))
+        state = _change_active_state(learner_id, lambda s: engine.start_session(s, diagnostic=False))
         return jsonify(engine.payload(state))
 
     @app.get('/api/learners/<learner_id>/export')
@@ -232,13 +255,13 @@ def create_app(db_path=None):
 
     @app.post('/api/learners/<learner_id>/visual')
     def visual(learner_id):
-        state = store.change(learner_id, engine.prepare_visual)
+        state = _change_active_state(learner_id, engine.prepare_visual)
         return jsonify(engine.payload(state))
 
     @app.post('/api/learners/<learner_id>/visual-answer')
     def visual_answer(learner_id):
         data = body()
-        state = store.change(learner_id, lambda s: engine.answer_visual(s, data.get('task_id'), data.get('choice')))
+        state = _change_active_state(learner_id, lambda s: engine.answer_visual(s, data.get('task_id'), data.get('choice')))
         return jsonify(engine.payload(state))
 
     @app.get('/api/system')

@@ -429,6 +429,7 @@ function renderPredictionBox(q) {
       <div class="meta-chips">
         <span class="meta-chip">Interval Δt: ${esc(p.dt_label)}</span>
         <span class="meta-chip">Half-Life h: ${esc(p.half_life_label)}</span>
+        ${p.prediction_scope === 'transfer_proxy' ? `<span class="meta-chip">${esc(p.prediction_scope_label || 'Transfer Proxy')}</span>` : ''}
         ${cog.expected_seconds !== undefined ? `<span class="meta-chip">Est. Think Time: ~${Number(cog.expected_seconds).toFixed(1)}s (${esc(cog.hesitation_risk)})</span>` : ''}
         ${com.consensus_label ? `<span class="meta-chip">${esc(com.consensus_label)} (σ=${Number(com.epistemic_std || 0).toFixed(3)})</span>` : ''}
         <span class="meta-chip">${esc(prevLbl)}</span>
@@ -458,15 +459,16 @@ function renderPredictionBox(q) {
 function renderTimeWarpBar(data) {
   if (data.session.kind !== 'practice') return '';
   const off = Number(data.learner.demo_time_offset_days || 0);
-  const offsetLabel = off > 0 ? `+${off.toFixed(2)} days simulated` : 'Real-time clock';
+  const sandboxed = Boolean(data.learner.demo_sandbox_active || off > 0);
+  const offsetLabel = sandboxed ? `+${off.toFixed(2)}d sandbox — real learner untouched` : 'Real-time clock';
   return `
     <div class="time-warp-bar">
-      <strong>Demo Time Simulation (${esc(offsetLabel)}):</strong>
+      <strong>${sandboxed ? 'Demo Sandbox Active' : 'Demo Time Simulation'} (${esc(offsetLabel)}):</strong>
       <button type="button" class="warp-btn" data-days="0.0416667">+1h</button>
       <button type="button" class="warp-btn" data-days="1">+1d</button>
       <button type="button" class="warp-btn" data-days="7">+7d</button>
       <button type="button" class="warp-btn" data-days="14">+14d</button>
-      ${off > 0 ? '<button type="button" class="warp-btn" id="warp-reset-btn">Reset</button>' : ''}
+      ${sandboxed ? '<button type="button" class="warp-btn" id="warp-reset-btn">Exit Demo &amp; Reset</button>' : ''}
     </div>`;
 }
 
@@ -552,10 +554,10 @@ function renderQuestionCard(data) {
       </div>
       ${retryBanner}
       <details class="prediction-details">
-        <summary>No microphone available? Type response fallback</summary>
+        <summary>No microphone available? Record typed spelling check (not counted as speaking pass)</summary>
         <form class="answer-form" id="answer-form">
-          <input id="answer-input" class="answer-input" type="text" autocomplete="off" placeholder="Type Spanish fallback...">
-          <button type="submit" class="secondary-button" style="margin-top:10px;width:100%">Submit Typed Fallback</button>
+          <input id="answer-input" class="answer-input" type="text" autocomplete="off" placeholder="Type Spanish spelling check...">
+          <button type="submit" class="secondary-button" style="margin-top:10px;width:100%">Record Typed Spelling Fallback</button>
         </form>
       </details>`;
   } else if (q.mode === 'visual') {
@@ -596,9 +598,10 @@ function renderFeedbackCard(data) {
   const ok = Number(f.correct) === 1;
   const retriedPass = Boolean(f.passed_on_retry);
   const assistedPass = Boolean(f.assisted_correct);
+  const typedFallback = f.outcome_kind === 'speak_typed_fallback';
   const skipped = f.outcome_kind === 'dont_know' || f.outcome_kind === 'speak_skipped';
-  const symbolCls = ok ? '' : ((retriedPass || assistedPass) ? 'assisted' : 'incorrect');
-  const symbolChar = (ok || retriedPass || assistedPass) ? '✓' : '✕';
+  const symbolCls = ok ? '' : ((retriedPass || assistedPass || typedFallback) ? 'assisted' : 'incorrect');
+  const symbolChar = (ok || retriedPass || assistedPass) ? '✓' : (typedFallback ? '✎' : '✕');
   let titleText = ok ? 'Correct!' : 'Keep practicing this word';
   let statusNoteHtml = '';
   if (retriedPass) {
@@ -607,6 +610,9 @@ function renderFeedbackCard(data) {
   } else if (assistedPass) {
     titleText = 'Correct (with hint)';
     statusNoteHtml = '<div class="hint-banner">Logged as assisted recall (0 in ML history) so LexiPath checks unassisted recall later.</div>';
+  } else if (typedFallback) {
+    titleText = 'Typed spelling fallback recorded (not counted as speaking pass)';
+    statusNoteHtml = `<div class="hint-banner">${f.typed_fallback_matched ? 'Spelling matched cleanly, but typed fallbacks without microphone audio are not logged as a spoken pass or Text/Listen SLAM history.' : 'Typed fallback did not match the target spelling and is not counted as a spoken pass.'}</div>`;
   } else if (skipped) {
     titleText = "Skipped — let's review this word";
   }
@@ -629,6 +635,7 @@ function renderFeedbackCard(data) {
 
   const bef = f.history_update?.before?.word || { count: 0, correct: 0 };
   const aft = f.history_update?.after?.word || { count: 0, correct: 0 };
+  const slamNote = f.slam_history_updated === false ? 'Unchanged (non-SLAM modality separated)' : 'Updated causally for next step';
 
   return `
     <div class="panel question-card">
@@ -652,7 +659,7 @@ function renderFeedbackCard(data) {
             <thead><tr><th>Causal Update</th><th>Before</th><th>After Answer</th></tr></thead>
             <tbody>
               <tr><th>Word History</th><td>${bef.correct}/${bef.count}</td><td>${aft.correct}/${aft.count}</td></tr>
-              <tr><th>Predicted Recall</th><td>${f.p_correct_before !== null ? pct(f.p_correct_before) : 'Hidden (Diagnostic)'}</td><td>Updated causally for next step</td></tr>
+              <tr><th>Predicted Recall</th><td>${f.p_correct_before !== null ? pct(f.p_correct_before) : 'Hidden (Diagnostic)'}</td><td>${esc(slamNote)}</td></tr>
             </tbody>
           </table>
         </div>

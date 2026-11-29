@@ -31,13 +31,16 @@ class LocalStore:
                                (state['id'], json.dumps(state, ensure_ascii=False), time.time()))
 
     def get(self, learner_id):
-        if self.upgrade:
-            return self.change(learner_id, lambda state: None)
         with self.connect() as connection:
             row = connection.execute('SELECT state FROM learners WHERE id=?', (learner_id,)).fetchone()
         if not row:
             raise KeyError('Öğrenci kaydı bulunamadı.')
-        return json.loads(row[0])
+        state = json.loads(row[0])
+        if self.upgrade:
+            self.upgrade(state)
+            if json.dumps(state, ensure_ascii=False) != row[0]:
+                return self.change(learner_id, lambda _: None)
+        return state
 
     def change(self, learner_id, action):
         with self.connect() as connection:

@@ -82,8 +82,9 @@ def normalized_answer(value):
     return str(value).strip().strip('.,!?;:\"\' ').lower()
 
 
-def exercise_from_attempt(attempt, index):
+def exercise_from_attempt(attempt, index, word_key=None):
     """Build single-target causal exercise dict from a stored learner attempt."""
+    wk = word_key or attempt.get('word_key') or attempt['word_id']
     return {
         'learner_id': attempt['learner_id'],
         'exercise_id': attempt['id'],
@@ -92,7 +93,7 @@ def exercise_from_attempt(attempt, index):
         'source_format': attempt['format'],
         'tokens': [{
             'instance_id': str(attempt['id']) + '-word',
-            'word_key': attempt['word_id'],
+            'word_key': wk,
             'pos': 'NOUN',
             'correct': int(attempt['correct']),
             'source_error': 1 - int(attempt['correct']),
@@ -230,6 +231,15 @@ class TutorEngine:
         self.start_session(state, diagnostic=True)
         return state
 
+    def canonical_word_key(self, word_or_id: dict | str) -> str:
+        """Resolve canonical SLAM target key (with accents) separately from ASCII file/URL id."""
+        if isinstance(word_or_id, dict):
+            return str(word_or_id.get('word_key') or word_or_id.get('target_word') or word_or_id['id'])
+        word = self.words.get(word_or_id)
+        if word is not None:
+            return str(word.get('word_key') or word.get('target_word') or word['id'])
+        return str(word_or_id)
+
     def histories(self, state: dict):
         if self._is_pilot_state(state):
             learning, profile = ExperimentalHistory(), ProfileHistory()
@@ -242,11 +252,15 @@ class TutorEngine:
         learning = TemporalHistory()
         profile = ProfileHistoryV2()
         for index, attempt in enumerate(state.get('attempts', [])):
-            ex = exercise_from_attempt(attempt, index)
+            # Signal separation: only canonical SLAM tasks (Text / Listen) enter SLAM history & 6D behavioral profile
+            if attempt.get('format') not in (TEXT, LISTEN):
+                continue
+            wk = attempt.get('word_key') or self.canonical_word_key(attempt['word_id'])
+            ex = exercise_from_attempt(attempt, index, word_key=wk)
             observe_temporal_exercise(ex, learning)
             observe_profile_attempt(
                 history=profile,
-                word_key=attempt['word_id'],
+                word_key=wk,
                 mode=attempt['format'],
                 day=float(attempt['day']),
                 correct=int(attempt['correct']),
@@ -293,24 +307,25 @@ class TutorEngine:
 
         history, _ = self.histories(state)
         query_day = self.effective_day(state) if day_override is None else float(day_override)
-        word_keys = [w['id'] for w in words]
-        rows = [temporal_features_before_answer(history, wk, mode, query_day) for wk in word_keys]
+        word_ids = [w['id'] for w in words]
+        canonical_keys = [self.canonical_word_key(w) for w in words]
+        rows = [temporal_features_before_answer(history, ck, mode, query_day) for ck in canonical_keys]
         df = pd.DataFrame(rows)
-        wa, wfa, lc = self.difficulty_lookup.transform(word_keys, [r['format'] for r in rows])
+        wa, wfa, lc = self.difficulty_lookup.transform(canonical_keys, [r['format'] for r in rows])
 
-        # Kademe 2 cold-start linguistic fallback for unseen words
+        # Kademe 2 cold-start linguistic fallback ONLY for true unseen canonical word keys
         ling_priors = {}
         word_stats = self.difficulty_lookup.word_stats
-        for idx, (w_obj, wk) in enumerate(zip(words, word_keys)):
-            ling = self._ling_cache.get(wk)
+        for idx, (w_obj, wid, ck) in enumerate(zip(words, word_ids, canonical_keys)):
+            ling = self._ling_cache.get(wid)
             if ling is None:
                 ling = predict_cold_start_word_difficulty(
                     w_obj['target_word'],
                     self.linguistic_bundle,
                     english_meaning=w_obj.get('english', ''),
                 )
-            ling_priors[wk] = ling
-            if wk not in word_stats:
+            ling_priors[wid] = ling
+            if ck not in word_stats:
                 wa[idx] = ling['predicted_cold_start_acc']
                 wfa[idx] = ling['predicted_cold_start_acc']
 
@@ -335,9 +350,20 @@ class TutorEngine:
         )
         cog_preds = predict_cognitive_load(X_cog, self.cognitive_bundle)
 
+        pred_scope = 'canonical_slam' if mode in (TEXT, LISTEN) else 'transfer_proxy'
+        pred_scope_label = (
+            'Canonical SLAM Recall Model'
+            if mode in (TEXT, LISTEN)
+            else (
+                'Transfer Proxy (from Listening Recall Model)'
+                if mode == SPEAK
+                else 'Transfer Proxy (from Written Recall Model)'
+            )
+        )
+
         out = {}
-        for idx, wk in enumerate(word_keys):
-            trace = das3h_trace_snapshot(history, wk, mode, query_day)
+        for idx, (wid, ck) in enumerate(zip(word_ids, canonical_keys)):
+            trace = das3h_trace_snapshot(history, ck, mode, query_day)
             raw_r = rows[idx]
             row_features = {}
             for col in HGB_ALL_COLS:
@@ -350,7 +376,7 @@ class TutorEngine:
                 else:
                     val = raw_r[col]
                     row_features[col] = None if (isinstance(val, float) and val != val) else val
-            out[wk] = {
+            out[wid] = {
                 'p_correct': float(probs_hgb[idx]),
                 'half_life_days': float(half_lives[idx]),
                 'half_life_label': format_half_life_label(float(half_lives[idx])),
@@ -360,6 +386,9 @@ class TutorEngine:
                 'dt_days': trace['dt_days'],
                 'dt_label': format_dt_label(trace['dt_days']),
                 'prev_outcome': trace['prev_outcome'],
+                'canonical_word_key': ck,
+                'prediction_scope': pred_scope,
+                'prediction_scope_label': pred_scope_label,
                 'das3h_trace': trace,
                 'cognitive_load': cog_preds[idx],
                 'committee': summarize_committee_item(
@@ -369,9 +398,9 @@ class TutorEngine:
                     committee_res['p_hlr'][idx],
                     committee_res['epistemic_std'][idx],
                 ),
-                'linguistic_prior': ling_priors[wk],
+                'linguistic_prior': ling_priors[wid],
                 'features': row_features,
-                'history': self.history_snapshot(history, wk, mode),
+                'history': self.history_snapshot(history, ck, mode),
             }
         return out
 
@@ -522,14 +551,19 @@ class TutorEngine:
         # Update actual slot category if fallback switched new <-> review
         slot['category'] = category
 
-        missed_ids = {a['word_id'] for a in state['attempts'] if int(a['correct']) == 0}
-        co_recs = get_co_error_recommendations(missed_ids, self.apriori_rules, {w['id'] for w in pool})
+        missed_keys = {
+            a.get('word_key') or self.canonical_word_key(a['word_id'])
+            for a in state['attempts']
+            if int(a['correct']) == 0
+        }
+        cand_keys = {self.canonical_word_key(w) for w in pool}
+        co_recs = get_co_error_recommendations(missed_keys, self.apriori_rules, cand_keys)
 
         ranked = []
         for w in pool:
             sc = scores[w['id']]
             in_vq = w['id'] in visual_queue
-            co_rule = co_recs.get(w['id'])
+            co_rule = co_recs.get(self.canonical_word_key(w))
             util = compute_word_utility(
                 p_correct=sc['p_correct'],
                 category=category,
@@ -589,9 +623,11 @@ class TutorEngine:
             word, mode, sc, util, reason, co_rule = self._select_practice_candidate(state, session, slot)
             category = slot['category']
 
+        now_ts = time.time()
         pending = {
             'id': uuid.uuid4().hex,
             'word_id': word['id'],
+            'word_key': self.canonical_word_key(word),
             'format': mode,
             'category': category,
             'reason': reason,
@@ -602,6 +638,8 @@ class TutorEngine:
             'dt_label': sc['dt_label'],
             'prev_outcome': sc['prev_outcome'],
             'ref_difficulty': sc['ref_difficulty'],
+            'prediction_scope': sc.get('prediction_scope', 'canonical_slam'),
+            'prediction_scope_label': sc.get('prediction_scope_label', 'Canonical SLAM Recall Model'),
             'das3h_trace': sc['das3h_trace'],
             'cognitive_load': sc['cognitive_load'],
             'committee': sc['committee'],
@@ -609,7 +647,10 @@ class TutorEngine:
             'linguistic_prior': sc['linguistic_prior'],
             'utility': util,
             'features_before': sc['features'],
-            'started_at': time.time(),
+            'started_at': now_ts,
+            'intro_started_at': None,
+            'question_started_at': now_ts,
+            'intro_duration_sec': None,
             'history_before': sc['history'],
             'model_version': MODEL_VERSION,
             'hint_level': 0,
@@ -637,6 +678,8 @@ class TutorEngine:
 
         introduced = state.setdefault('introduced_words', [])
         if session['kind'] == 'practice' and word['id'] not in seen and word['id'] not in introduced:
+            pending['intro_started_at'] = now_ts
+            pending['question_started_at'] = None
             state['stage'] = 'intro'
             state['intro_card'] = {
                 'question_id': pending['id'],
@@ -660,6 +703,11 @@ class TutorEngine:
         pending = (state.get('session') or {}).get('pending')
         if not pending or (question_id and pending['id'] != question_id):
             raise TutorError('Introduction card is out of sync. Please refresh.')
+        now_ts = time.time()
+        intro_start = pending.get('intro_started_at')
+        pending['intro_duration_sec'] = max(0.0, now_ts - float(intro_start)) if intro_start is not None else 0.0
+        pending['question_started_at'] = now_ts
+        pending['started_at'] = now_ts
         introduced = state.setdefault('introduced_words', [])
         if pending['word_id'] not in introduced:
             introduced.append(pending['word_id'])
@@ -817,14 +865,21 @@ class TutorEngine:
         speak_tries: int = 0,
         speak_eventually_passed: bool | None = None,
         passed_on_retry: bool = False,
+        format_override: str | None = None,
+        typed_fallback_matched: bool | None = None,
     ) -> None:
         session = state['session']
         question = session['pending']
         word = self.words[question['word_id']]
+        wk = self.canonical_word_key(word)
+        actual_fmt = format_override or question['format']
         now = time.time()
         sim_offset = float(state.get('demo_time_offset_days', 0.0))
         day_now = self.effective_day(state, now=now)
         hint_used = int(hint_level) > 0
+        q_start = question.get('question_started_at') or question['started_at']
+        elapsed_q = max(0.0, now - float(q_start))
+        slam_updated = actual_fmt in (TEXT, LISTEN)
 
         attempt = {
             'id': question['id'],
@@ -832,8 +887,9 @@ class TutorEngine:
             'session_id': session['id'],
             'kind': session['kind'],
             'word_id': word['id'],
+            'word_key': wk,
             'topic_id': word['topic_id'],
-            'format': question['format'],
+            'format': actual_fmt,
             'category': question['category'],
             'submitted': submitted_label,
             'correct': int(correct),
@@ -844,11 +900,14 @@ class TutorEngine:
             'speak_tries': int(speak_tries),
             'speak_eventually_passed': speak_eventually_passed,
             'passed_on_retry': bool(passed_on_retry),
+            'typed_fallback_matched': typed_fallback_matched,
+            'slam_history_updated': slam_updated,
+            'intro_duration_sec': question.get('intro_duration_sec'),
             'day': day_now,
             'time_simulated': sim_offset > 0.0,
             'demo_time_offset_days': sim_offset,
             'timestamp': datetime.fromtimestamp(now, timezone.utc).isoformat(),
-            'elapsed_seconds_LOG_ONLY': max(0.0, now - question['started_at']),
+            'elapsed_seconds_LOG_ONLY': elapsed_q,
             'p_correct_before': question['p_correct_before'],
             'half_life_days': question.get('half_life_days'),
             'dt_days': question.get('dt_days'),
@@ -864,7 +923,7 @@ class TutorEngine:
             attempt['after_visual_review'] = True
 
         updated_history, _ = self.histories(state)
-        history_after = self.history_snapshot(updated_history, word['id'], question['format'])
+        history_after = self.history_snapshot(updated_history, wk, actual_fmt)
         attempt['history_after'] = history_after
 
         session['answers'].append(attempt['id'])
@@ -884,6 +943,10 @@ class TutorEngine:
             'speak_tries': int(speak_tries),
             'speak_eventually_passed': speak_eventually_passed,
             'passed_on_retry': bool(passed_on_retry),
+            'typed_fallback_matched': typed_fallback_matched,
+            'slam_history_updated': slam_updated,
+            'intro_duration_sec': attempt['intro_duration_sec'],
+            'elapsed_seconds': elapsed_q,
             'submitted': submitted_label,
             'expected': expected_es,
             'expected_with_article': f"{word.get('article', '')} {expected_es}".strip(),
@@ -892,7 +955,7 @@ class TutorEngine:
             'example_en': word.get('example_en', ''),
             'audio': self.audio_url(word['id']),
             'image': self.visual_url(word['id']),
-            'format': question['format'],
+            'format': actual_fmt,
             'category': question['category'],
             'p_correct_before': question['p_correct_before'],
             'half_life_label': question.get('half_life_label'),
@@ -997,15 +1060,33 @@ class TutorEngine:
         grade = evaluate_spanish_text_answer(answer, word)
         spelling_hint = {'match_kind': grade['match_kind'], 'text': grade['hint']} if grade['hint'] else None
         raw_correct = int(grade['correct'])
-        if raw_correct == 1 and (hint_lvl > 0 or prior_speak_tries > 0):
+
+        if fmt == SPEAK:
+            # Typed fallback without mic never counts as spoken pass
+            self._record_graded_attempt(
+                state,
+                submitted_label=f'[Typed Fallback: {answer.strip()}]',
+                correct=0,
+                spelling_hint=spelling_hint,
+                pronunciation=last_pron,
+                outcome_kind='speak_typed_fallback',
+                hint_level=hint_lvl,
+                assisted_correct=False,
+                speak_tries=prior_speak_tries,
+                speak_eventually_passed=False,
+                passed_on_retry=False,
+                format_override='speak_typed_fallback',
+                typed_fallback_matched=(raw_correct == 1),
+            )
+            return
+
+        if raw_correct == 1 and hint_lvl > 0:
             ml_correct = 0
-            assisted = hint_lvl > 0
-            retried = prior_speak_tries > 0
-            outcome_kind = 'assisted_hint' if assisted else 'speak_fallback_after_retry'
+            assisted = True
+            outcome_kind = 'assisted_hint'
         else:
             ml_correct = raw_correct
             assisted = False
-            retried = False
             outcome_kind = 'standard'
         self._record_graded_attempt(
             state,
@@ -1016,12 +1097,9 @@ class TutorEngine:
             outcome_kind=outcome_kind,
             hint_level=hint_lvl,
             assisted_correct=assisted,
-            speak_tries=prior_speak_tries,
-            speak_eventually_passed=(True if (fmt == SPEAK and raw_correct == 1) else (False if fmt == SPEAK else None)),
-            passed_on_retry=retried,
         )
 
-    def answer_speech(self, state: dict, question_id: str, raw_audio_bytes: bytes) -> None:
+    def validate_speech_target(self, state: dict, question_id: str) -> tuple[str, Path]:
         session = state['session']
         question = session['pending'] if session else None
         if question and question.get('model_version') != MODEL_VERSION:
@@ -1030,19 +1108,31 @@ class TutorEngine:
             raise TutorError('This speaking prompt is no longer active.')
         if question['format'] != SPEAK:
             raise TutorError('Audio upload is only supported for Speak prompts.')
-        if not raw_audio_bytes or len(raw_audio_bytes) < 64:
-            raise TutorError('No audio captured. Please record a short spoken response.')
-
         word = self.words[question['word_id']]
         ref_wav = ROOT / 'web/static/audio_es' / f"{word['id']}.wav"
+        return word['target_word'], ref_wav
+
+    def score_speech_bytes(self, raw_audio_bytes: bytes, expected_word: str, reference_wav_path: Path) -> dict:
+        if not raw_audio_bytes or len(raw_audio_bytes) < 64:
+            raise TutorError('No audio captured. Please record a short spoken response.')
         try:
-            scored = self.speech_scorer.score_audio(
+            return self.speech_scorer.score_audio(
                 raw_audio_bytes=raw_audio_bytes,
-                expected_word=word['target_word'],
-                reference_wav_path=ref_wav,
+                expected_word=expected_word,
+                reference_wav_path=reference_wav_path,
             )
         except Exception as exc:
-            raise TutorError(f'Could not decode microphone audio ({exc}). You may retry or type your answer.')
+            raise TutorError(f'Could not decode microphone audio ({exc}). You may retry or type your fallback.')
+
+    def apply_speech_result(self, state: dict, question_id: str, scored: dict) -> None:
+        session = state['session']
+        question = session['pending'] if session else None
+        if question and question.get('model_version') != MODEL_VERSION:
+            raise TutorError('Question prediction was upgraded. Please reload before speaking.')
+        if state['stage'] != 'question' or not question or question['id'] != question_id:
+            raise TutorError('This speaking prompt is no longer active.')
+        if question['format'] != SPEAK:
+            raise TutorError('Audio upload is only supported for Speak prompts.')
 
         speak_attempts = question.setdefault('speak_attempts', [])
         speak_attempts.append({
@@ -1054,7 +1144,6 @@ class TutorEngine:
         tries = len(speak_attempts)
 
         if not scored['passed']:
-            # Retry-until-passed: stay on the active speaking question while preserving failed attempt telemetry
             return
 
         hint_lvl = int(question.get('hint_level', 0))
@@ -1080,6 +1169,11 @@ class TutorEngine:
             speak_eventually_passed=True,
             passed_on_retry=passed_on_retry,
         )
+
+    def answer_speech(self, state: dict, question_id: str, raw_audio_bytes: bytes) -> None:
+        expected_word, ref_wav = self.validate_speech_target(state, question_id)
+        scored = self.score_speech_bytes(raw_audio_bytes, expected_word, ref_wav)
+        self.apply_speech_result(state, question_id, scored)
 
     def next_step(self, state: dict) -> None:
         if state['stage'] != 'feedback':
@@ -1257,7 +1351,6 @@ class TutorEngine:
                         {
                             'option_key': o['option_key'],
                             'image': o['image'],
-                            'cosine_similarity': o['cosine_similarity'],
                             'eliminated': o['option_key'] in eliminated_keys,
                         }
                         for o in q.get('visual_options', [])
@@ -1272,6 +1365,13 @@ class TutorEngine:
                     else {
                         'p_correct': q['p_correct_before'],
                         'model_version': q['model_version'],
+                        'prediction_scope': q.get('prediction_scope', 'canonical_slam' if mode in (TEXT, LISTEN) else 'transfer_proxy'),
+                        'prediction_scope_label': q.get(
+                            'prediction_scope_label',
+                            'Canonical SLAM Recall Model'
+                            if mode in (TEXT, LISTEN)
+                            else ('Transfer Proxy (from Listening Recall Model)' if mode == SPEAK else 'Transfer Proxy (from Written Recall Model)'),
+                        ),
                         'half_life_days': q.get('half_life_days'),
                         'half_life_label': q.get('half_life_label'),
                         'dt_days': q.get('dt_days'),
@@ -1317,6 +1417,7 @@ class TutorEngine:
         task = state.get('visual_task')
         if task:
             target_w = self.words[task['word_id']]
+            answered = bool(task.get('answered', False))
             visual = {
                 'id': task['id'],
                 'prompt': f"{target_w.get('article', '')} {target_w['target_word']}".strip(),
@@ -1326,14 +1427,14 @@ class TutorEngine:
                     {
                         'id': opt_id,
                         'image': self.visual_url(opt_id),
-                        'cosine_similarity': task.get('similarities', {}).get(opt_id),
+                        **({'cosine_similarity': task.get('similarities', {}).get(opt_id)} if answered else {}),
                     }
                     for opt_id in task['options']
                 ],
-                'answered': task.get('answered', False),
+                'answered': answered,
                 'reason': 'CV Cosine k-NN selected visually similar distractors. Visual card adds +0.35 Review Queue priority.',
             }
-            if task.get('answered'):
+            if answered:
                 visual.update(
                     correct=task['correct'],
                     expected=task['word_id'],
@@ -1348,6 +1449,7 @@ class TutorEngine:
                 'name': state['name'],
                 'topics': state['topics'],
                 'demo_time_offset_days': float(state.get('demo_time_offset_days', 0.0)),
+                'demo_sandbox_active': bool(state.get('is_demo_sandbox', False)),
             },
             'intro_card': copy.deepcopy(state.get('intro_card')) if state.get('stage') == 'intro' else None,
             'visual': visual,

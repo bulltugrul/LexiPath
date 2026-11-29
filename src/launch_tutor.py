@@ -16,7 +16,12 @@ def ready():
     try:
         with urlopen(URL + '/api/health', timeout=0.6) as response:
             data = json.load(response)
-        return data.get('status') == 'ready' and data.get('raw_features') == 12
+        return (
+            data.get('status') == 'ready'
+            and data.get('language_pair') == 'en_to_es'
+            and int(data.get('kademe', 0)) >= 1
+            and int(data.get('raw_features', 0)) >= 12
+        )
     except Exception:
         return False
 

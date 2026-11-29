@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WHISPER_CACHE = ROOT / 'outputs/v2_models/whisper_cache'
 AUDIO_DIR = ROOT / 'web/static/audio_es'
 SAMPLE_RATE = 16000
+MAX_AUDIO_SECONDS = 12.0
 SPANISH_ARTICLES = ('el ', 'la ', 'los ', 'las ', 'un ', 'una ', 'unos ', 'unas ')
 
 
@@ -76,14 +77,21 @@ def trim_silence(signal: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
     return signal[lo:hi]
 
 
-def decode_audio_bytes(raw_bytes: bytes, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
-    """Decode WAV/WebM/Ogg/MP3/M4A bytes to trimmed 16 kHz mono float32 array in [-1, 1]."""
+def decode_audio_bytes(
+    raw_bytes: bytes,
+    sample_rate: int = SAMPLE_RATE,
+    max_seconds: float = MAX_AUDIO_SECONDS,
+) -> np.ndarray:
+    """Decode WAV/WebM/Ogg/MP3/M4A bytes to trimmed 16 kHz mono float32 array in [-1, 1] with duration guard."""
     if len(raw_bytes) >= 12 and raw_bytes[:4] == b'RIFF' and raw_bytes[8:12] == b'WAVE':
         with wave.open(io.BytesIO(raw_bytes), 'rb') as wf:
             src_rate = wf.getframerate()
             n_ch = wf.getnchannels()
             sampwidth = wf.getsampwidth()
-            frames = wf.readframes(wf.getnframes())
+            n_frames = wf.getnframes()
+            if src_rate > 0 and (n_frames / float(src_rate)) > max_seconds:
+                raise ValueError(f'Audio clip exceeds {int(max_seconds)}s maximum duration.')
+            frames = wf.readframes(n_frames)
         if sampwidth == 2:
             arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
         else:
@@ -100,12 +108,22 @@ def decode_audio_bytes(raw_bytes: bytes, sample_rate: int = SAMPLE_RATE) -> np.n
     import av
     container = av.open(io.BytesIO(raw_bytes))
     resampler = av.audio.resampler.AudioResampler(format='s16', layout='mono', rate=sample_rate)
+    max_samples = int((max_seconds + 0.5) * sample_rate)
+    total_samples = 0
     chunks = []
     for frame in container.decode(audio=0):
         for resampled in resampler.resample(frame):
-            chunks.append(resampled.to_ndarray().reshape(-1).astype(np.float32) / 32768.0)
+            chunk = resampled.to_ndarray().reshape(-1).astype(np.float32) / 32768.0
+            total_samples += len(chunk)
+            if total_samples > max_samples:
+                raise ValueError(f'Audio clip exceeds {int(max_seconds)}s maximum duration.')
+            chunks.append(chunk)
     for resampled in resampler.resample(None):
-        chunks.append(resampled.to_ndarray().reshape(-1).astype(np.float32) / 32768.0)
+        chunk = resampled.to_ndarray().reshape(-1).astype(np.float32) / 32768.0
+        total_samples += len(chunk)
+        if total_samples > max_samples:
+            raise ValueError(f'Audio clip exceeds {int(max_seconds)}s maximum duration.')
+        chunks.append(chunk)
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return trim_silence(np.concatenate(chunks), sample_rate)
