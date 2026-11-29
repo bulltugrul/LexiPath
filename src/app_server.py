@@ -1,4 +1,4 @@
-"""Local offline Flask application server for LexiPath v2 (EN->ES) and isolated Pilot routes."""
+"""Local offline Flask application server for LexiPath v2 (EN->ES)."""
 from __future__ import annotations
 
 import argparse

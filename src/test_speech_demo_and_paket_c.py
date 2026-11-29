@@ -95,13 +95,23 @@ class TestSpeechCalibrationDemoWarpAndPaketC(unittest.TestCase):
                 r = c.post(f'/api/learners/{lid}/intro-done', json={'question_id': r['intro_card']['question_id']}).get_json()
             self.assertEqual(r['question']['category'], 'review')
 
-            hlrs, utils, reasons = [], [], []
+            hlrs, utils, reasons, probs, tails = [], [], [], [], []
             for delta in (0.0416667, 1.0, 14.0, 14.0):
                 w = c.post(f'/api/learners/{lid}/demo-time', json={'delta_days': delta}).get_json()
                 p = w['question']['prediction']
                 hlrs.append(p['committee']['p_hlr'])
                 utils.append(p['utility']['total'])
                 reasons.append(p['reason'])
+                probs.append(p['p_correct'])
+                tails.append(p['hlr_tail_extrapolated'])
+
+            # For dt <= 7d, raw HistGBDT is untouched (no tail extrapolation)
+            self.assertFalse(tails[0])
+            self.assertFalse(tails[1])
+            # Beyond 7d tree horizon (+15d, +29d), HLR tail decay engages and continues decaying
+            self.assertTrue(tails[2])
+            self.assertTrue(tails[3])
+            self.assertGreater(probs[2], probs[3])
 
             # Extended HLR decays strictly across every click (+1h -> +1d -> +15d -> +29d)
             for a, b in zip(hlrs, hlrs[1:]):
@@ -111,6 +121,15 @@ class TestSpeechCalibrationDemoWarpAndPaketC(unittest.TestCase):
                 self.assertLess(a, b)
             # Dynamic reason text updates across warps
             self.assertNotEqual(reasons[0], reasons[2])
+
+            # Multi-month and ~1-year simulation (+90d -> +250d) avoids 7d tree plateau
+            w_90 = c.post(f'/api/learners/{lid}/demo-time', json={'delta_days': 90.0}).get_json()['question']['prediction']
+            w_365 = c.post(f'/api/learners/{lid}/demo-time', json={'delta_days': 250.0}).get_json()['question']['prediction']
+            self.assertTrue(w_90['hlr_tail_extrapolated'])
+            self.assertTrue(w_365['hlr_tail_extrapolated'])
+            self.assertGreater(probs[3], w_90['p_correct'])
+            self.assertGreater(w_90['p_correct'], w_365['p_correct'])
+            self.assertLess(w_365['p_correct'], 0.25)
 
     def test_paket_c_methodology_audit_report_valid(self):
         self.assertTrue(AUDIT_C_PATH.exists(), f'Missing {AUDIT_C_PATH}')

@@ -15,7 +15,7 @@ WHISPER_CACHE = ROOT / 'outputs/v2_models/whisper_cache'
 AUDIO_DIR = ROOT / 'web/static/audio_es'
 SAMPLE_RATE = 16000
 MAX_AUDIO_SECONDS = 12.0
-MIN_ACOUSTIC_PASS = 0.32
+MIN_ACOUSTIC_PASS = 0.30
 SPANISH_ARTICLES = ('el ', 'la ', 'los ', 'las ', 'un ', 'una ', 'unos ', 'unas ')
 
 
@@ -198,8 +198,8 @@ def dtw_distance(seq_a: np.ndarray, seq_b: np.ndarray) -> float:
     return float(dp[n, m] / float(n + m))
 
 
-def acoustic_similarity_from_dtw(dtw_dist: float, scale: float = 0.70) -> float:
-    return float(math.exp(-max(0.0, dtw_dist) / scale))
+def acoustic_similarity_from_dtw(dtw_dist: float, scale: float = 0.72) -> float:
+    return float(math.exp(-((max(0.0, dtw_dist) / scale) ** 2)))
 
 
 class SpeechScorer:
@@ -280,7 +280,7 @@ class SpeechScorer:
         combined = 0.65 * transcript_score + 0.35 * acoustic_score
         if transcript_score < 0.50:
             combined = min(combined, 0.55)
-        asr_matched = bool((transcript_score >= 0.72) or (transcript_score >= 0.60 and combined >= 0.62))
+        asr_matched = bool((transcript_score >= 0.67) or (transcript_score >= 0.55 and combined >= 0.56))
         acoustic_passed = bool(acoustic_score >= MIN_ACOUSTIC_PASS)
         passed = bool(asr_matched and acoustic_passed)
 
@@ -289,9 +289,10 @@ class SpeechScorer:
         elif passed:
             fb = f'Word recognized with acceptable acoustic match ({acoustic_score*100:.0f}%). Heard "{transcript_raw or expected_word}".'
         elif asr_matched and not acoustic_passed:
+            floor_pct = int(round(MIN_ACOUSTIC_PASS * 100))
             fb = (
                 f'Word recognized by ASR ("{transcript_raw}"), but acoustic similarity '
-                f'({acoustic_score*100:.0f}%) fell below the 32% floor. Replay the model and try again.'
+                f'({acoustic_score*100:.0f}%) fell below the {floor_pct}% floor. Replay the model and try again.'
             )
         elif transcript_score >= 0.55:
             fb = f'Close! Heard "{transcript_raw}". Listen once more to "{expected_word}" and stress the vowels cleanly.'

@@ -3,30 +3,11 @@ from collections import defaultdict
 
 
 def pattern_guidance(profile):
-    """Support both legacy 2D Pilot profiles and v2 6D Empirical-Bayes learner profiles."""
+    """Generate coaching guidance for v2 6D Empirical-Bayes learner profiles."""
     if not profile.get('group'):
         return {
             'basis': 'insufficient_history',
             'text': 'Complete at least 6 Text and 6 Listening items to unlock pattern coaching.',
-        }
-
-    # Legacy Pilot 2D branch (must remain intact for src/pilot.py)
-    features = profile.get('features') or {}
-    if 'text_target_accuracy' in features:
-        center = profile['group']['reference_center']
-        text, listen = features['text_target_accuracy'], features['listen_target_accuracy']
-        if text > listen:
-            advice = 'Bu kayıtlarda dinleyerek yazma daha düşük. Ses kaydını dinleyip kelimeyi yardımsız yazma çalışmasına ek zaman ayırmayı düşün.'
-        elif listen > text:
-            advice = 'Bu kayıtlarda metinden yazma daha düşük. Anlamdan kelimeyi yardımsız yazmayı ayrıca çalışmayı düşün.'
-        else:
-            advice = 'Bu kayıtlarda iki biçimin oranı aynı. Biçim önceliği vermeden yanlış yaptığın kelimeleri hedefle.'
-        return {
-            'basis': 'observed_last_six_and_nearest_source_center',
-            'text': advice,
-            'observed': features,
-            'reference_center': center,
-            'note': 'Öneri bir açıklama kuralıdır. Her biçimde yalnız 6 cevap var; bir cevap oranı 16,7 puan değiştirir. Grubun öğretim etkisi ölçülmedi.',
         }
 
     # v2 6D Behavioral Profile branch

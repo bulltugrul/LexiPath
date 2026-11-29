@@ -41,7 +41,7 @@ def main():
         else:
             if os.name == 'nt':
                 import ctypes
-                ctypes.windll.user32.MessageBoxW(0, 'Uygulama başlatılamadı. data/prototype/prototype_server.log dosyasını kontrol edin.', 'LexiPath', 0)
+                ctypes.windll.user32.MessageBoxW(0, 'Uygulama başlatılamadı. tmp/lexipath_server.log dosyasını kontrol edin.', 'LexiPath', 0)
             return
     if '--no-browser' not in sys.argv:
         webbrowser.open(URL)

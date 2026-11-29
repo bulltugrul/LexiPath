@@ -1,7 +1,4 @@
-"""Multimodal EN->ES TutorEngine (v2): HistGBDT + Extended HLR + 6D Unsupervised + Vision + Speech.
-
-Preserves strict read-only isolation for legacy src/pilot.py and frozen v1 .joblib artifacts.
-"""
+"""Multimodal EN->ES TutorEngine (v2): HistGBDT + Extended HLR + 6D Unsupervised + Vision + Speech."""
 from __future__ import annotations
 
 from collections import Counter
@@ -61,6 +58,7 @@ from temporal_features import (
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_MODEL_VERSION = 'lr6-v1'
 ACTIVE_FEATURES = HGB_ALL_COLS
+HGB_TREE_HORIZON_DAYS = 7.0
 
 
 class TutorError(ValueError):
@@ -317,10 +315,22 @@ class TutorEngine:
                 else:
                     val = raw_r[col]
                     row_features[col] = None if (isinstance(val, float) and val != val) else val
+            p_hgb_raw = float(probs_hgb[idx])
+            dt_val = trace['dt_days']
+            hl_val = float(half_lives[idx])
+            if dt_val is not None and dt_val > (HGB_TREE_HORIZON_DAYS + 0.01) and hl_val > 0.0:
+                excess_dt = float(dt_val) - HGB_TREE_HORIZON_DAYS
+                p_effective = max(0.01, min(0.99, p_hgb_raw * (2.0 ** (-excess_dt / hl_val))))
+                hlr_tail_applied = True
+            else:
+                p_effective = p_hgb_raw
+                hlr_tail_applied = False
             out[wid] = {
-                'p_correct': float(probs_hgb[idx]),
-                'half_life_days': float(half_lives[idx]),
-                'half_life_label': format_half_life_label(float(half_lives[idx])),
+                'p_correct': p_effective,
+                'p_hist_gbdt_raw': p_hgb_raw,
+                'hlr_tail_extrapolated': hlr_tail_applied,
+                'half_life_days': hl_val,
+                'half_life_label': format_half_life_label(hl_val),
                 'p0_hlr': float(p0_hlr[idx]),
                 'ref_difficulty': float(wa[idx]),
                 'wf_ref_difficulty': float(wfa[idx]),
@@ -409,6 +419,8 @@ class TutorEngine:
                 'model_version': MODEL_VERSION,
                 'features_before': scored['features'],
                 'p_correct_before': scored['p_correct'],
+                'p_hist_gbdt_raw': scored['p_hist_gbdt_raw'],
+                'hlr_tail_extrapolated': scored['hlr_tail_extrapolated'],
                 'half_life_days': scored['half_life_days'],
                 'half_life_label': scored['half_life_label'],
                 'dt_days': scored['dt_days'],
@@ -613,6 +625,8 @@ class TutorEngine:
             'category': category,
             'reason': reason,
             'p_correct_before': sc['p_correct'],
+            'p_hist_gbdt_raw': sc['p_hist_gbdt_raw'],
+            'hlr_tail_extrapolated': sc['hlr_tail_extrapolated'],
             'half_life_days': sc['half_life_days'],
             'half_life_label': sc['half_life_label'],
             'dt_days': sc['dt_days'],
@@ -831,6 +845,8 @@ class TutorEngine:
             pending.update({
                 'reason': new_reason,
                 'p_correct_before': sc['p_correct'],
+                'p_hist_gbdt_raw': sc['p_hist_gbdt_raw'],
+                'hlr_tail_extrapolated': sc['hlr_tail_extrapolated'],
                 'half_life_days': sc['half_life_days'],
                 'half_life_label': sc['half_life_label'],
                 'dt_days': sc['dt_days'],
@@ -1294,7 +1310,7 @@ class TutorEngine:
             q = session['pending']
             word = self.words[q['word_id']]
             mode = q['format']
-            prompt_en = word.get('english', word.get('turkish', word['target_word']))
+            prompt_en = word.get('english', word['target_word'])
             spanish_cue = f"{word.get('article', '')} {word['target_word']}".strip()
             eliminated_keys = set(q.get('eliminated_option_keys', []))
             question = {
@@ -1322,6 +1338,8 @@ class TutorEngine:
                     if session['kind'] == 'diagnostic'
                     else {
                         'p_correct': q['p_correct_before'],
+                        'p_hist_gbdt_raw': q.get('p_hist_gbdt_raw', q['p_correct_before']),
+                        'hlr_tail_extrapolated': bool(q.get('hlr_tail_extrapolated', False)),
                         'model_version': q['model_version'],
                         'prediction_scope': q.get('prediction_scope', 'canonical_slam' if mode in (TEXT, LISTEN) else 'transfer_proxy'),
                         'prediction_scope_label': q.get(

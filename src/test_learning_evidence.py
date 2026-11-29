@@ -5,11 +5,27 @@ from learning_evidence import attempt_summary, pattern_guidance
 
 class EvidenceSummaryChecks(unittest.TestCase):
     def test_guidance_uses_own_pattern_and_does_not_invent_a_difference(self):
-        center = {'text_target_accuracy': 0.9, 'listen_target_accuracy': 0.5}
-        p = {'group': {'reference_center': center}, 'features': {'text_target_accuracy': 0.5, 'listen_target_accuracy': 0.5}}
-        self.assertIn('aynı', pattern_guidance(p)['text'])
-        p['features']['text_target_accuracy'] = 1
-        self.assertIn('dinleyerek yazma daha düşük', pattern_guidance(p)['text'])
+        self.assertEqual(pattern_guidance({'group': None})['basis'], 'insufficient_history')
+        center = {'text_accuracy': 0.9, 'listen_accuracy': 0.5}
+        p = {
+            'group': {'number': 2, 'reference_center': center},
+            'confidence': 0.65,
+            'shrunk': {
+                'text_accuracy': 0.82,
+                'listen_accuracy': 0.48,
+                'temporal_retention': 0.75,
+                'hard_word_accuracy': 0.70,
+                'session_stability': 0.80,
+            },
+        }
+        g1 = pattern_guidance(p)
+        self.assertEqual(g1['basis'], 'eb_shrunk_6d_and_nearest_centroid')
+        self.assertEqual(g1['weakest_dimension'], 'listen_accuracy')
+        self.assertIn('Listening recall', g1['text'])
+
+        p['shrunk']['temporal_retention'] = 0.35
+        g2 = pattern_guidance(p)
+        self.assertEqual(g2['weakest_dimension'], 'temporal_retention')
 
     def test_topic_phase_and_rounds_are_kept_separate(self):
         rows = [
