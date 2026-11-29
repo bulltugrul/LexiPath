@@ -66,7 +66,7 @@ class TestAuditPaketBFixes(unittest.TestCase):
         self.assertLess(res['acoustic_score'], MIN_ACOUSTIC_PASS)
         self.assertFalse(res['acoustic_passed'])
         self.assertFalse(res['passed'])
-        self.assertIn('below the 35% floor', res['feedback'])
+        self.assertIn('below the 32% floor', res['feedback'])
 
     def test_f09_missing_whisper_cache_fails_explicitly_and_setup_script_verifies_current_env(self):
         with TemporaryDirectory(dir=ROOT / 'tmp') as empty_cache:

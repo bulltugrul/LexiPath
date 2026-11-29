@@ -15,7 +15,7 @@ WHISPER_CACHE = ROOT / 'outputs/v2_models/whisper_cache'
 AUDIO_DIR = ROOT / 'web/static/audio_es'
 SAMPLE_RATE = 16000
 MAX_AUDIO_SECONDS = 12.0
-MIN_ACOUSTIC_PASS = 0.35
+MIN_ACOUSTIC_PASS = 0.32
 SPANISH_ARTICLES = ('el ', 'la ', 'los ', 'las ', 'un ', 'una ', 'unos ', 'unas ')
 
 
@@ -72,7 +72,7 @@ def trim_silence(signal: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
     idx = np.where(abs_s > thresh)[0]
     if len(idx) == 0:
         return signal
-    pad = int(0.03 * sr)
+    pad = int(0.12 * sr)
     lo = max(0, int(idx[0]) - pad)
     hi = min(len(signal), int(idx[-1]) + pad)
     return signal[lo:hi]
@@ -198,7 +198,7 @@ def dtw_distance(seq_a: np.ndarray, seq_b: np.ndarray) -> float:
     return float(dp[n, m] / float(n + m))
 
 
-def acoustic_similarity_from_dtw(dtw_dist: float, scale: float = 0.35) -> float:
+def acoustic_similarity_from_dtw(dtw_dist: float, scale: float = 0.70) -> float:
     return float(math.exp(-max(0.0, dtw_dist) / scale))
 
 
@@ -278,9 +278,9 @@ class SpeechScorer:
             acoustic_score = transcript_score
 
         combined = 0.65 * transcript_score + 0.35 * acoustic_score
-        if transcript_score < 0.55:
+        if transcript_score < 0.50:
             combined = min(combined, 0.55)
-        asr_matched = bool((transcript_score >= 0.80) or (transcript_score >= 0.65 and combined >= 0.72))
+        asr_matched = bool((transcript_score >= 0.72) or (transcript_score >= 0.60 and combined >= 0.62))
         acoustic_passed = bool(acoustic_score >= MIN_ACOUSTIC_PASS)
         passed = bool(asr_matched and acoustic_passed)
 
@@ -291,7 +291,7 @@ class SpeechScorer:
         elif asr_matched and not acoustic_passed:
             fb = (
                 f'Word recognized by ASR ("{transcript_raw}"), but acoustic similarity '
-                f'({acoustic_score*100:.0f}%) fell below the 35% floor. Replay the model and try again.'
+                f'({acoustic_score*100:.0f}%) fell below the 32% floor. Replay the model and try again.'
             )
         elif transcript_score >= 0.55:
             fb = f'Close! Heard "{transcript_raw}". Listen once more to "{expected_word}" and stress the vowels cleanly.'

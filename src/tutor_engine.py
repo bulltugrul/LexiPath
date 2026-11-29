@@ -538,6 +538,28 @@ class TutorEngine:
         ranked.sort(key=lambda item: (-round(item[0], 10), item[1]))
         _, _, word, sc, util, in_vq, in_aq, co_rule = ranked[0]
 
+        reason = self._build_selection_reason(
+            category=category,
+            sc=sc,
+            fallback=fallback,
+            requested=requested,
+            in_vq=in_vq,
+            in_aq=in_aq,
+            co_rule=co_rule,
+        )
+        return word, mode, sc, util, reason, co_rule
+
+    @staticmethod
+    def _build_selection_reason(
+        *,
+        category: str,
+        sc: dict,
+        fallback: bool = False,
+        requested: str | None = None,
+        in_vq: bool = False,
+        in_aq: bool = False,
+        co_rule: dict | None = None,
+    ) -> str:
         if category == 'review':
             reason = (
                 f"Selected for review targeting the Learning Zone (p={sc['p_correct']*100:.0f}%, "
@@ -549,7 +571,7 @@ class TutorEngine:
                 f"Selected new Spanish word near target Learning Zone (p={sc['p_correct']*100:.0f}%, "
                 f"{sc['committee']['consensus_label'].lower()})."
             )
-        if fallback:
+        if fallback and requested:
             reason = f'Planned "{requested}" pool depleted; switched cleanly to "{category}". ' + reason
         if in_vq:
             reason = 'Prioritized (+0.35 bonus) from your Visual Review Queue. ' + reason
@@ -557,8 +579,7 @@ class TutorEngine:
             reason = 'Prioritized (+0.15 bonus) for unassisted check after prior hint use. ' + reason
         if co_rule:
             reason += f" Apriori co-error link: {co_rule['text']}"
-
-        return word, mode, sc, util, reason, co_rule
+        return reason
 
     def prepare_question(self, state: dict) -> None:
         state.pop('visual_task', None)
@@ -785,6 +806,8 @@ class TutorEngine:
             word = self.words[pending['word_id']]
             sc = self.score(state, [word], pending['format'])[word['id']]
             in_vq = word['id'] in state.get('visual_review_queue', [])
+            in_aq = word['id'] in state.get('assisted_review_queue', [])
+            co_rule = pending.get('co_error_rule')
             util = compute_word_utility(
                 sc['p_correct'],
                 pending['category'],
@@ -793,9 +816,20 @@ class TutorEngine:
                 in_visual_queue=in_vq,
                 hesitation_score=sc['cognitive_load']['hesitation_score'],
                 uncertainty_bonus=sc['committee']['uncertainty_bonus'],
-                co_error_bonus=(pending['co_error_rule']['boost'] if pending.get('co_error_rule') else 0.0),
+                co_error_bonus=(co_rule['boost'] if co_rule else 0.0),
+            )
+            assisted_bonus = 0.15 if in_aq else 0.0
+            util['assisted_followup_bonus'] = assisted_bonus
+            util['total'] = round(float(util['total']) + assisted_bonus, 6)
+            new_reason = self._build_selection_reason(
+                category=pending['category'],
+                sc=sc,
+                in_vq=in_vq,
+                in_aq=in_aq,
+                co_rule=co_rule,
             )
             pending.update({
+                'reason': new_reason,
                 'p_correct_before': sc['p_correct'],
                 'half_life_days': sc['half_life_days'],
                 'half_life_label': sc['half_life_label'],

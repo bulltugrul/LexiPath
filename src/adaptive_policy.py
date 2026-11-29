@@ -315,8 +315,8 @@ def compute_word_utility(
     lz = math.exp(-((p - 0.70) ** 2) / (2.0 * (sigma ** 2)))
     repair = 1.0 - p
     dt = max(0.0, float(dt_days)) if dt_days is not None else 0.0
-    # Combine elapsed time urgency with Extended HLR decay urgency
-    dt_urg = min(1.0, math.log1p(dt) / math.log1p(14.0))
+    # Combine elapsed time urgency (up to 60d log horizon) with Extended HLR decay urgency
+    dt_urg = min(1.0, math.log1p(dt) / math.log1p(60.0))
     if half_life_days is not None and half_life_days > 0:
         hl_urg = min(1.0, dt / max(0.1, float(half_life_days) * 2.0))
         urgency = max(dt_urg, 0.5 * dt_urg + 0.5 * hl_urg)

@@ -429,6 +429,7 @@ function renderPredictionBox(q) {
       <div class="meta-chips">
         <span class="meta-chip">Interval Δt: ${esc(p.dt_label)}</span>
         <span class="meta-chip">Half-Life h: ${esc(p.half_life_label)}</span>
+        ${com.p_hlr !== undefined ? `<span class="meta-chip">HLR Decay: ${pct(com.p_hlr)}</span>` : ''}
         ${p.prediction_scope === 'transfer_proxy' ? `<span class="meta-chip">${esc(p.prediction_scope_label || 'Transfer Proxy')}</span>` : ''}
         ${cog.expected_seconds !== undefined ? `<span class="meta-chip">Est. Exercise RT Proxy: ~${Number(cog.expected_seconds).toFixed(1)}s (${esc(cog.hesitation_risk)})</span>` : ''}
         ${com.consensus_label ? `<span class="meta-chip">${esc(com.consensus_label)} (σ=${Number(com.epistemic_std || 0).toFixed(3)})</span>` : ''}
@@ -461,6 +462,7 @@ function renderTimeWarpBar(data) {
   const off = Number(data.learner.demo_time_offset_days || 0);
   const sandboxed = Boolean(data.learner.demo_sandbox_active || off > 0);
   const offsetLabel = sandboxed ? `+${off.toFixed(2)}d sandbox — real learner untouched` : 'Real-time clock';
+  const isNewWord = data.question?.category === 'new';
   return `
     <div class="time-warp-bar">
       <strong>${sandboxed ? 'Demo Sandbox Active' : 'Demo Time Simulation'} (${esc(offsetLabel)}):</strong>
@@ -469,6 +471,7 @@ function renderTimeWarpBar(data) {
       <button type="button" class="warp-btn" data-days="7">+7d</button>
       <button type="button" class="warp-btn" data-days="14">+14d</button>
       ${sandboxed ? '<button type="button" class="warp-btn" id="warp-reset-btn">Exit Demo &amp; Reset</button>' : ''}
+      ${isNewWord ? '<small class="small-copy" style="width:100%;margin:2px 0 0;color:#78350f">New unseen word (First encounter) — time simulation accelerates decay on previously seen Review words.</small>' : ''}
     </div>`;
 }
 

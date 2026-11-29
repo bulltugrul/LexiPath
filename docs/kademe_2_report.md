@@ -40,7 +40,17 @@ Runs **all 4 diverse trained supervised families** (`HistGBDT`, `MLP`, `RandomFo
 
 ---
 
-## 3. Verification & Isolation Summary
-- Re-rendered `01_system_architecture_and_requirements.{svg,png}` and added **`06_kademe2_multitask_ml_and_apriori.{svg,png}`**.
-- All frozen v1, Kademe 1, and Kademe 2 `.joblib` SHA-256 checksums verified unchanged across single-shot blind `TEST` (`frozen_unchanged: true`, `no_retraining_after_test: true`).
-- `src/pilot.py` and all `29` legacy Pilot tests untouched and passing alongside new Kademe 2 tests (`test_kademe2.py`, `node --check web/static/app.js`).
+## 3. Paket C Methodology, Ablation & Scope Boundaries (`F05, F14, F15, F17, F21, F23`)
+
+- **`F23` Fold-Local RT CV Verification (`outputs/v2_models/paket_c_methodology_audit.json`):** Re-running 5-fold learner `GroupKFold` (`93,458` TRAIN exercises) with `ReferenceDifficultyLookup` fit **strictly inside each fold's training learners** (`zero_heldout_leakage_asserted = true`) yields `hist_gbdt_reg` `RMSE_log = 0.60711`, `MAE = 7.363s`, `R2_log = 0.1559`, `Spearman ρ = 0.4105` (vs original global-lookup CV `RMSE_log = 0.60719`, `MAE = 7.362s`, `ρ = 0.4096`), confirming negligible lookup optimism bias (`< 0.0001` RMSE).
+- **`F21` Policy Component Ablation (`6` topic review scenarios):** Adding `Visual Queue`, `Exercise RT Proxy`, `Committee Spread`, `Apriori Co-Error`, and `Assisted Follow-up` bonuses changes Top-1 item selection in **`5 / 6` topics** (e.g. `animals`: `caballo -> perro -> pescado`, `home`: `escritorio -> puerta`; mean utility `0.5122 -> 0.7983`). Real human RCT learning-gain efficacy remains future work.
+- **`F05` Ceteris-Paribus Monotonicity vs. DAS3H Windows:** Production `HistGradientBoosting` enforces `monotonic_cst = -1` on `(dt_word_days, dt_wf_days)` holding all other features constant (0 ceteris-paribus violations). Under live wall-clock/time-warp progression, expired short DAS3H windows (`1h`/`1d`) can create small non-monotonic steps; therefore **continuous Extended HLR decay (`HLR Decay`)** is displayed directly alongside `HistGBDT` in the UI.
+- **`F14` Outer CV & `F15` Repeat Improvement Definition:** `strict30` 5-fold learner `GroupKFold` reports post-tuning out-of-fold validation (separate from chronological `DEV` and single-shot blind `TEST`). `repeat_improvement` (`np.mean(occ2) - np.mean(occ1)`) measures pooled repeat-attempt change vs. first-encounter accuracy across repeated learner words.
+- **`F17` / `F04` Scope Boundary & Future Work:** No 24-hour human RCT or teacher-labeled human speech corpus has been collected yet; pronunciation thresholds (`transcript_score >= 0.72` / `acoustic_score >= 0.32` with `DTW scale = 0.70`) and behavioral cluster labels are adaptive heuristic aids rather than clinical proficiency metrics.
+
+---
+
+## 4. Verification & Streamlined V2 Summary
+- Re-rendered `01_system_architecture_and_requirements.{svg,png}` and **`06_kademe2_multitask_ml_and_apriori.{svg,png}`** cleanly on standalone branch `kademe-2`.
+- All frozen `supervised_v2.joblib`, `unsupervised_v2.joblib`, and Kademe 2 `.joblib` SHA-256 checksums verified unchanged (`no_retraining_after_test: true`).
+- Standalone V2 codebase verified with `setup_v2_offline.py`, `build_v2_submission.py --dry-run`, `node --check web/static/app.js`, and the full `unittest` suite.
