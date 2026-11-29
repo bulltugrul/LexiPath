@@ -41,7 +41,7 @@ In LexiPath v1, the UI prompted Turkish-to-English (`TR -> EN`) exercises using 
 | **`NFR-02`** | Interactive Latency | Scoring a `100`-word candidate batch (`HistGradientBoosting` + 6D profile + `Adaptive Policy`) executes in `< 50 ms`; CPU speech scoring enforces bounded request handling cleanly. |
 | **`NFR-03`** | Monotonic Forgetting Invariant | Production `HistGradientBoosting` enforces `monotonic_cst = -1` on `dt_word_days` and `dt_wf_days` so predicted recall never climbs spuriously across elapsed-time constraints. |
 | **`NFR-04`** | Reproducibility & Provenance | Dataset sampling (`SEED = 42`), model training, and diagram generation are script-driven and produce deterministic verification JSONs with MD5/SHA-256 checksums. |
-| **`NFR-05`** | Legacy Midterm Isolation | Frozen Midterm artifacts (`output/submission/LexiPath_Midterm.zip`, v1 PDFs, v1 `.joblib` models, and `src/pilot.py`) remain unmodified; `/pilot` is unlinked from main navigation while existing `/pilot` tests remain green. |
+| **`NFR-05`** | Streamlined V2 Isolation | Obsolete V1 (`TR -> EN` / `/pilot`) runtime clutter is removed from the V2 workspace while archived V1 learner records remain read-only/exportable and full Midterm history stays preserved in git branches (`main`, `kademe-1`). |
 | **`NFR-06`** | Scientific Disclaimers | Cluster labels (`Provisional Group`), probabilities, and similarity scores are explicitly presented as adaptive hints rather than clinical proficiency or CEFR certifications. |
 
 ---

@@ -32,13 +32,6 @@ from adaptive_policy import (
     format_half_life_label,
     pick_visual_distractors,
 )
-from experimental_features import (
-    ExperimentalHistory,
-    experimental_features_before_answer,
-    observe_experimental_exercise,
-)
-from features import FEATURES
-from experimental_features import FORMAT_FEATURES, RECENT_FEATURES
 from learning_evidence import attempt_summary, pattern_guidance
 from kademe2_models import (
     COG_FEATURES,
@@ -49,7 +42,6 @@ from kademe2_models import (
     predict_committee,
     summarize_committee_item,
 )
-from profiles import PROFILE_FEATURES, ProfileHistory, observe_for_profile, profile_snapshot
 from profiles_v2 import (
     PROFILE_DIMS,
     ProfileHistoryV2,
@@ -63,15 +55,12 @@ from temporal_features import (
     TemporalHistory,
     das3h_trace_snapshot,
     observe_temporal_exercise,
-    prep_hgb_frame,
     temporal_features_before_answer,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 LEGACY_MODEL_VERSION = 'lr6-v1'
 ACTIVE_FEATURES = HGB_ALL_COLS
-V1_ACTIVE_FEATURES = FEATURES + FORMAT_FEATURES + RECENT_FEATURES
-VISUAL_WORDS = ['cat', 'dog', 'bird', 'fish', 'apple', 'banana', 'book', 'car']
 
 
 class TutorError(ValueError):
@@ -101,49 +90,18 @@ def exercise_from_attempt(attempt, index, word_key=None):
     }
 
 
-class _CompatLookupDict(dict):
-    """Primary v2 dict with read-only fallback for legacy Pilot / migrated v1 IDs."""
-
-    def __init__(self, primary: dict, fallback: dict):
-        super().__init__(primary)
-        self._fallback = fallback
-
-    def __missing__(self, key):
-        if key in self._fallback:
-            return self._fallback[key]
-        raise KeyError(key)
-
-
 class TutorEngine:
     def __init__(self):
-        # Load v2 100-word EN->ES catalog & models
+        # Load v2 100-word EN->ES catalog & models (streamlined V2 runtime)
         self.catalog = json.loads((ROOT / 'data/v2/catalog_es_en_100.json').read_text(encoding='utf-8'))
         self._v2_words = {word['id']: word for word in self.catalog['words']}
         self._v2_topics = {topic['id']: topic for topic in self.catalog['topics']}
 
-        # Load frozen v1 catalog & models READ-ONLY exclusively for src/pilot.py & legacy v1 reads
-        v1_catalog = json.loads((ROOT / 'data/prototype/catalog.json').read_text(encoding='utf-8'))
-        self._v1_words = {
-            w['id']: {
-                **w,
-                'word_key': w['id'],
-                'english': w['target_word'],
-                'article': '',
-                'example_es': w.get('example', ''),
-                'example_en': '',
-            }
-            for w in v1_catalog['words']
-        }
-        self._v1_topics = {t['id']: t for t in v1_catalog['topics']}
-
-        self.words = _CompatLookupDict(self._v2_words, self._v1_words)
-        self.topics = _CompatLookupDict(self._v2_topics, self._v1_topics)
-
+        self.words = self._v2_words
+        self.topics = self._v2_topics
         self.v2_word_ids = set(self._v2_words.keys())
-        self.legacy_word_ids = set(self._v1_words.keys()) - self.v2_word_ids
 
-        all_word_ids = list(self._v2_words.keys()) + sorted(self.legacy_word_ids)
-        self.audio_keys = {wid: uuid.uuid4().hex for wid in all_word_ids}
+        self.audio_keys = {wid: uuid.uuid4().hex for wid in self._v2_words}
         self.audio_words = {key: wid for wid, key in self.audio_keys.items()}
 
         # v2 production ML bundles
@@ -165,13 +123,6 @@ class TutorEngine:
         }
         self._speech_scorer: SpeechScorer | None = None
 
-        # Frozen v1 Pilot-isolation artifacts (read-only)
-        self.v1_logistic = joblib.load(ROOT / 'outputs/dev_feature_experiments/format_and_recent_model.joblib')
-        self.v1_kmeans = joblib.load(ROOT / 'outputs/kmeans_first_run/kmeans_model.joblib')
-        v1_comp = json.loads((ROOT / 'outputs/kmeans_first_run/comparison.json').read_text(encoding='utf-8'))
-        v1_chosen = next(c for c in v1_comp['candidates'] if c['selected'])
-        self.v1_groups = {g['model_label']: g for g in v1_chosen['groups']}
-
         assert len(self.words) == 100
         assert len(self.topics) == 6
 
@@ -180,10 +131,6 @@ class TutorEngine:
         if self._speech_scorer is None:
             self._speech_scorer = SpeechScorer()
         return self._speech_scorer
-
-    @staticmethod
-    def _is_pilot_state(state: dict) -> bool:
-        return 'records' in state and 'session' not in state
 
     def audio_url(self, word_id: str) -> str:
         key = self.audio_keys.get(word_id)
@@ -242,27 +189,17 @@ class TutorEngine:
         return str(word_or_id)
 
     def _is_legacy_v1_learner(self, state: dict) -> bool:
-        if self._is_pilot_state(state):
-            return False
         if state.get('legacy_v1_archive'):
             return True
         topics = state.get('topics') or []
         if topics and any(t not in self._v2_topics for t in topics):
             return True
         for att in state.get('attempts', []):
-            if att.get('word_id') in self.legacy_word_ids:
+            if att.get('word_id') not in self._v2_words:
                 return True
         return False
 
     def histories(self, state: dict):
-        if self._is_pilot_state(state):
-            learning, profile = ExperimentalHistory(), ProfileHistory()
-            for index, attempt in enumerate(state['attempts']):
-                ex = exercise_from_attempt(attempt, index)
-                observe_experimental_exercise(ex, learning)
-                observe_for_profile(ex, profile)
-            return learning, profile
-
         learning = TemporalHistory()
         profile = ProfileHistoryV2()
         for index, attempt in enumerate(state.get('attempts', [])):
@@ -271,7 +208,7 @@ class TutorEngine:
                 continue
             if attempt.get('assisted_correct'):
                 continue
-            if attempt.get('word_id') in self.legacy_word_ids:
+            if attempt.get('word_id') not in self._v2_words:
                 continue
             wk = attempt.get('word_key') or self.canonical_word_key(attempt['word_id'])
             ex = exercise_from_attempt(attempt, index, word_key=wk)
@@ -306,20 +243,6 @@ class TutorEngine:
         return snap
 
     def score(self, state: dict, words: list[dict], mode: str, day_override: float | None = None) -> dict:
-        if self._is_pilot_state(state):
-            history, _ = self.histories(state)
-            rows = [experimental_features_before_answer(history, w['id'], mode) for w in words]
-            frame = pd.DataFrame(rows, columns=V1_ACTIVE_FEATURES)
-            probs = self.v1_logistic.predict_proba(frame)[:, 1]
-            return {
-                w['id']: {
-                    'p_correct': float(p),
-                    'features': row,
-                    'history': self.history_snapshot(history, w['id'], mode),
-                }
-                for w, p, row in zip(words, probs, rows)
-            }
-
         if not words:
             return {}
 
@@ -447,9 +370,7 @@ class TutorEngine:
                 slot['state'] = 'todo'
 
     def upgrade_state(self, state: dict) -> None:
-        """Preserve completed v1 attempts cleanly; archive TR->EN learners read-only and upgrade valid v2 fields."""
-        if self._is_pilot_state(state):
-            return
+        """Archive TR->EN learners read-only and upgrade valid v2 fields."""
         state.setdefault('demo_time_offset_days', 0.0)
         state.setdefault('introduced_words', [])
         state.setdefault('visual_attempts', [])
@@ -1270,57 +1191,6 @@ class TutorEngine:
             queue.append(task['word_id'])
 
     def progress(self, state: dict) -> dict:
-        if self._is_pilot_state(state):
-            attempts = state['attempts']
-            modes = {}
-            for key, mode in [('text', TEXT), ('listen', LISTEN)]:
-                recs = [a for a in attempts if a['format'] == mode]
-                modes[key] = {
-                    'count': len(recs),
-                    'correct': sum(a['correct'] for a in recs),
-                    'rate': sum(a['correct'] for a in recs) / len(recs) if recs else None,
-                }
-            _, profile_history = self.histories(state)
-            snapshot = profile_snapshot(state['id'], profile_history)
-            profile = {
-                'status': snapshot['status'],
-                'counts': snapshot['observations_in_window'],
-                'features': snapshot['features'],
-                'group': None,
-            }
-            if snapshot['features']:
-                frame = pd.DataFrame([snapshot['features']], columns=PROFILE_FEATURES)
-                raw = int(self.v1_kmeans.predict(frame)[0])
-                ref = self.v1_groups[raw]
-                profile['group'] = {
-                    'number': ref['display_group'],
-                    'reference_students': ref['students'],
-                    'reference_center': ref['center_original_scale'],
-                }
-            chart, correct_so_far = [], 0
-            for idx, att in enumerate(attempts, 1):
-                correct_so_far += att['correct']
-                chart.append({'index': idx, 'rate': correct_so_far / idx, 'timestamp': att['timestamp']})
-            return {
-                'total': len(attempts),
-                'correct': correct_so_far,
-                'evidence': attempt_summary(attempts, self.words, self.topics),
-                'guidance': pattern_guidance(profile),
-                'rate': correct_so_far / len(attempts) if attempts else None,
-                'modes': modes,
-                'profile': profile,
-                'chart': chart,
-                'recent': [
-                    {
-                        'word': self.words[a['word_id']]['target_word'],
-                        'format': a['format'],
-                        'correct': a['correct'],
-                        'timestamp': a['timestamp'],
-                    }
-                    for a in attempts[-8:][::-1]
-                ],
-            }
-
         attempts = state.get('attempts', [])
         modes = {}
         for key, mode in [('text', TEXT), ('listen', LISTEN), ('speak', SPEAK), ('visual', VISUAL)]:
@@ -1359,8 +1229,8 @@ class TutorEngine:
             'chart': chart,
             'recent': [
                 {
-                    'word': self.words[a['word_id']]['target_word'],
-                    'english': self.words[a['word_id']].get('english', ''),
+                    'word': self.words[a['word_id']]['target_word'] if a['word_id'] in self.words else a['word_id'],
+                    'english': self.words[a['word_id']].get('english', '') if a['word_id'] in self.words else '',
                     'format': a['format'],
                     'correct': a['correct'],
                     'timestamp': a['timestamp'],
@@ -1377,7 +1247,11 @@ class TutorEngine:
         public_session['correct'] = sum(a['correct'] for a in results)
         public_session['categories'] = dict(Counter(a['category'] for a in results))
         public_session['wrong_words'] = list(
-            dict.fromkeys(self.words[a['word_id']]['target_word'] for a in results if not a['correct'])
+            dict.fromkeys(
+                (self.words[a['word_id']]['target_word'] if a['word_id'] in self.words else a['word_id'])
+                for a in results
+                if not a['correct']
+            )
         )
         public_session['round_plan'] = copy.deepcopy(session.get('round_plan'))
 

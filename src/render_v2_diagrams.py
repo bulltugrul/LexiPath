@@ -303,11 +303,11 @@ def render_diagram_01(audit: dict, sup: dict, uns: dict) -> tuple[Path, Path]:
         'Persistence & Isolation',
         [
             '• Local SQLite student store',
-            '• Lossless upgrade_state() v1->v2',
+            '• Archived v1 TR->EN read-only',
             '• JSON student progress export',
             '• Offline Flask / WSGI API',
-            '• Frozen v1 .joblib & /pilot',
-            '  100% isolated & unmodified',
+            '• Isolated Demo Sandbox clock',
+            '• Streamlined V2 runtime tree',
         ],
         ROSE_LIGHT, ROSE, title_c=ROSE,
     )

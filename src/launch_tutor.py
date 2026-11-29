@@ -28,7 +28,7 @@ def ready():
 
 def main():
     if not ready():
-        log_path = ROOT / 'data/prototype/prototype_server.log'
+        log_path = ROOT / 'tmp/lexipath_server.log'
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open('a', encoding='utf-8') as log:
             subprocess.Popen([str(ROOT / '.venv/Scripts/python.exe'), str(ROOT / 'src/app_server.py'), '--port', '8765'],
