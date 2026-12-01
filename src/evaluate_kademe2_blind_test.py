@@ -14,7 +14,7 @@ import pandas as pd
 from scipy.stats import spearmanr
 
 from kademe2_models import COG_FEATURES, cognitive_feature_row, predict_committee
-from profiles import select_target
+from base_profile import select_target
 from temporal_features import (
     DEFAULT_DATASET_DIR,
     TemporalHistory,

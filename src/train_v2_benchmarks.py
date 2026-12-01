@@ -43,7 +43,7 @@ from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 
-from features import CATEGORICAL_FEATURES
+from base_features import CATEGORICAL_FEATURES
 from profiles_v2 import (
     PRIOR_WEIGHTS,
     PROFILE_DIMS,

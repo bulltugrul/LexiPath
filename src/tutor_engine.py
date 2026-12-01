@@ -56,7 +56,6 @@ from temporal_features import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-LEGACY_MODEL_VERSION = 'lr6-v1'
 ACTIVE_FEATURES = HGB_ALL_COLS
 HGB_TREE_HORIZON_DAYS = 7.0
 
@@ -186,22 +185,11 @@ class TutorEngine:
             return str(word.get('word_key') or word.get('target_word') or word['id'])
         return str(word_or_id)
 
-    def _is_legacy_v1_learner(self, state: dict) -> bool:
-        if state.get('legacy_v1_archive'):
-            return True
-        topics = state.get('topics') or []
-        if topics and any(t not in self._v2_topics for t in topics):
-            return True
-        for att in state.get('attempts', []):
-            if att.get('word_id') not in self._v2_words:
-                return True
-        return False
-
     def histories(self, state: dict):
         learning = TemporalHistory()
         profile = ProfileHistoryV2()
         for index, attempt in enumerate(state.get('attempts', [])):
-            # Signal & provenance isolation: skip non-SLAM formats, assisted-hint recalls, and archived v1 English words
+            # Signal & provenance isolation: skip non-SLAM formats, assisted-hint recalls, and unknown words
             if attempt.get('format') not in (TEXT, LISTEN):
                 continue
             if attempt.get('assisted_correct'):
@@ -380,20 +368,12 @@ class TutorEngine:
                 slot['state'] = 'todo'
 
     def upgrade_state(self, state: dict) -> None:
-        """Archive TR->EN learners read-only and upgrade valid v2 fields."""
+        """Fill defaults for stored learners and refresh stale pending predictions after a model update."""
         state.setdefault('demo_time_offset_days', 0.0)
         state.setdefault('introduced_words', [])
         state.setdefault('visual_attempts', [])
         state.setdefault('visual_review_queue', [])
         state.setdefault('assisted_review_queue', [])
-
-        if self._is_legacy_v1_learner(state):
-            state['legacy_v1_archive'] = True
-            state['model_update_notice'] = (
-                'Archived v1 English (TR->EN) learner profile (read-only). '
-                'Create a new v2 Spanish (EN->ES) learner to practice.'
-            )
-            return
 
         session = state.get('session')
         if session and session.get('kind') == 'practice' and not session.get('round_plan'):
@@ -431,8 +411,8 @@ class TutorEngine:
                 'utility': util,
                 'history_before': scored['history'],
                 'reason': (
-                    'Pending question migrated from v1; prediction recomputed causally with '
-                    'monotonic HistGBDT + Extended HLR while preserving all completed answers.'
+                    'Pending question re-scored with the current model version '
+                    'while preserving all completed answers.'
                 ),
             })
             state['model_update_notice'] = (
@@ -441,11 +421,6 @@ class TutorEngine:
         state['active_model_version'] = MODEL_VERSION
 
     def start_session(self, state: dict, diagnostic: bool = False) -> None:
-        if state.get('legacy_v1_archive') or self._is_legacy_v1_learner(state):
-            raise TutorError(
-                'This archived v1 learner practiced English (TR->EN). '
-                'Create a new v2 Spanish (EN->ES) profile — your v1 history remains preserved for export.'
-            )
         old = state.get('session')
         if old and not old['completed']:
             raise TutorError('Please finish your active session before starting a new round.')
@@ -1385,7 +1360,6 @@ class TutorEngine:
             word_obj = self._v2_words.get(feedback['expected']) or self.words.get(feedback['expected'])
             if word_obj:
                 feedback['audio'] = self.audio_url(word_obj['id'])
-            feedback.setdefault('model_version', LEGACY_MODEL_VERSION)
             if session['kind'] == 'diagnostic':
                 feedback['p_correct_before'] = None
 
@@ -1426,7 +1400,6 @@ class TutorEngine:
                 'topics': state['topics'],
                 'demo_time_offset_days': float(state.get('demo_time_offset_days', 0.0)),
                 'demo_sandbox_active': bool(state.get('is_demo_sandbox', False)),
-                'legacy_v1_archive': bool(state.get('legacy_v1_archive', False)),
             },
             'intro_card': copy.deepcopy(state.get('intro_card')) if state.get('stage') == 'intro' else None,
             'visual': visual,

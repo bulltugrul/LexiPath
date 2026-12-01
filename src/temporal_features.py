@@ -32,14 +32,14 @@ from sklearn.metrics import (
 from sklearn.model_selection import GroupKFold
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-from experimental_features import (
+from base_features_extended import (
     FORMAT_FEATURES,
     RECENT_FEATURES,
     ExperimentalHistory,
     experimental_features_before_answer,
     observe_experimental_exercise,
 )
-from features import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES
+from base_features import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET_DIR = ROOT / 'data/prepared/slam_es_en_500'

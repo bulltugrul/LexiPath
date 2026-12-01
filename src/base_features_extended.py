@@ -1,8 +1,11 @@
-"""Deney özellikleri: mevcut uygulamanın altı özellikli sözleşmesini değiştirmez."""
+"""Genişletilmiş taban özellikler: biçim, kelime×biçim ve son 10 alıştırma geçmişini ekler (toplam 12 alan).
+
+LR12 baseline'ı ve v2 temporal_features.py bu modülü kullanır.
+"""
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 
-from features import LearnerHistory, exercise_rows, observe_completed_exercise, features_before_answer
+from base_features import LearnerHistory, exercise_rows, observe_completed_exercise, features_before_answer
 
 RECENT_EXERCISES = 10
 FORMAT_FEATURES = [
