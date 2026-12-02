@@ -268,6 +268,44 @@ class TestPerModeKnowledge(unittest.TestCase):
             self.assertEqual(TutorEngine.mode_need(with_speak_fail, mode)['bonus'], 0.0)
         self.assertEqual(TutorEngine.mode_need(with_speak_fail, 'speak')['bonus'], 0.0)
 
+    def test_answer_right_after_intro_card_is_weighted(self):
+        state = {'attempts': [
+            {'word_id': 'gato', 'format': 'reverse_translate', 'correct': 1, 'after_intro': True},
+            {'word_id': 'perro', 'format': 'reverse_translate', 'correct': 0, 'after_intro': True},
+        ]}
+        s = TutorEngine.word_mode_stats(state)
+        self.assertEqual(s['gato']['reverse_translate']['correct'], 0.25)  # 1/4 of a normal correct answer
+        self.assertAlmostEqual(s['gato']['reverse_translate']['skill'], 1.25 / 2.25, places=4)
+        self.assertAlmostEqual(s['perro']['reverse_translate']['skill'], 1.0 / 4.0, places=4)  # wrong counts twice
+
+    def test_intro_answer_cannot_pass_a_mode_or_feed_hgb_history(self):
+        e = TutorEngine()
+        state = e.new_learner('Intro', ['animals'])
+        for _ in range(200):
+            if state['stage'] == 'summary':
+                e.start_session(state)
+            if state['stage'] == 'intro':
+                break
+            p = state['session']['pending']
+            e.answer(state, p['id'], e.words[p['word_id']]['target_word'])
+            e.next_step(state)
+        self.assertEqual(state['stage'], 'intro')
+        e.complete_intro(state)
+        p = state['session']['pending']
+        word = e.words[p['word_id']]
+        if p['format'] in ('reverse_translate', 'listen'):
+            e.answer(state, p['id'], word['target_word'])
+        else:
+            e.answer(state, p['id'], dont_know=True)
+        a = state['attempts'][-1]
+        self.assertTrue(a['after_intro'])
+        if a['format'] in ('reverse_translate', 'listen') and a['correct'] == 1:
+            self.assertFalse(a['slam_history_updated'])
+            ws = e.word_mode_stats(state)[word['id']][a['format']]
+            self.assertLess(ws['correct'], 1)
+            row = next(w for w in e.word_mastery(state)['words'] if w['word_id'] == word['id'])
+            self.assertIn(a['format'], row['missing_modes'])
+
     def test_word_mode_stats_ignores_hinted_answers(self):
         state = {'attempts': [
             {'word_id': 'gato', 'format': 'listen', 'correct': 1},

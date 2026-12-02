@@ -54,8 +54,13 @@ class ProfileHistoryV2:
     ret_wc_sum: float = 0.0
     hard_n: int = 0
     hard_correct: int = 0
-    text_total: int = 0      # all Writing answers ever (not windowed); evidence for confidence only
-    listen_total: int = 0    # all Listening answers ever (not windowed); evidence for confidence only
+    text_total: float = 0.0    # all Writing answers ever (weighted, not windowed); evidence for confidence only
+    listen_total: float = 0.0  # all Listening answers ever (weighted, not windowed); evidence for confidence only
+    # Evidence weight of each answer in the windows above (1.0 for SLAM and normal app answers;
+    # an answer right after a new-word intro card counts 0.25 if correct, 2.0 if wrong).
+    recent_text_w: deque = field(default_factory=lambda: deque(maxlen=30))
+    recent_listen_w: deque = field(default_factory=lambda: deque(maxlen=30))
+    word_weights: dict = field(default_factory=lambda: defaultdict(list))
 
 
 def observe_profile_attempt(
@@ -65,33 +70,43 @@ def observe_profile_attempt(
     day: float,
     correct: int,
     hard_words: set[str],
+    weight: float = 1.0,
 ) -> None:
-    """Update 6D behavioral accumulators for a single completed target attempt."""
+    """Update 6D behavioral accumulators for a single completed target attempt.
+
+    `weight` scales how much evidence the answer carries in the accuracy-type dimensions
+    (text, listen, repeat improvement, retention, hard words) and in confidence. Session
+    stability uses the plain answer sequence.
+    """
     c = 1 if int(correct) == 1 else 0
+    wt = float(weight)
     d = float(day)
     history.attempt_count += 1
     history.recent_36.append(c)
 
     if mode == 'reverse_translate':
         history.recent_text.append(c)
-        history.text_total += 1
+        history.recent_text_w.append(wt)
+        history.text_total += wt
     elif mode == 'listen':
         history.recent_listen.append(c)
-        history.listen_total += 1
+        history.recent_listen_w.append(wt)
+        history.listen_total += wt
 
     history.word_outcomes[word_key].append(c)
+    history.word_weights[word_key].append(wt)
 
     prev_day = history.last_word_day.get(word_key)
     if prev_day is not None and d > prev_day:
         dt_hours = (d - prev_day) * 24.0
-        w = math.log1p(dt_hours) / _LOG1P_24
+        w = wt * math.log1p(dt_hours) / _LOG1P_24
         history.ret_w_sum += w
         history.ret_wc_sum += w * c
     history.last_word_day[word_key] = d
 
     if word_key in hard_words:
-        history.hard_n += 1
-        history.hard_correct += c
+        history.hard_n += wt
+        history.hard_correct += wt * c
 
 
 def observe_profile_exercise(
@@ -116,20 +131,25 @@ def observe_profile_exercise(
 
 def extract_raw_profile_v2(history: ProfileHistoryV2) -> tuple[dict[str, float], dict[str, float]]:
     """Compute unshrunk 6D measurements and effective sample counts n_j."""
-    n_text = float(len(history.recent_text))
-    text_acc = float(sum(history.recent_text) / n_text) if n_text > 0 else 0.0
+    def _weighted(values, weights):
+        ws = list(weights) if len(weights) == len(values) else [1.0] * len(values)
+        n = float(sum(ws))
+        return n, (float(sum(v * w for v, w in zip(values, ws)) / n) if n > 0 else 0.0)
 
-    n_listen = float(len(history.recent_listen))
-    listen_acc = float(sum(history.recent_listen) / n_listen) if n_listen > 0 else 0.0
+    n_text, text_acc = _weighted(history.recent_text, history.recent_text_w)
+    n_listen, listen_acc = _weighted(history.recent_listen, history.recent_listen_w)
 
-    occ1 = []
-    occ2 = []
-    for outcomes in history.word_outcomes.values():
+    occ1, w1, occ2, w2 = [], [], [], []
+    for key, outcomes in history.word_outcomes.items():
         if len(outcomes) >= 2:
+            ws = history.word_weights.get(key) or [1.0] * len(outcomes)
             occ1.append(outcomes[0])
+            w1.append(ws[0])
             occ2.extend(outcomes[1:])
-    n_rep = float(len(occ2))
-    rep_imp = float(np.mean(occ2) - np.mean(occ1)) if n_rep > 0 else 0.0
+            w2.extend(ws[1:])
+    n_rep, mean2 = _weighted(occ2, w2)
+    _, mean1 = _weighted(occ1, w1)
+    rep_imp = float(mean2 - mean1) if n_rep > 0 else 0.0
 
     n_ret = float(history.ret_w_sum)
     ret_acc = float(history.ret_wc_sum / n_ret) if n_ret > 0 else 0.0

@@ -77,6 +77,13 @@ def normalized_answer(value):
     return str(value).strip().strip('.,!?;:\"\' ').lower()
 
 
+def evidence_weight(attempt) -> float:
+    """How much an answer counts as learning evidence (1.0 normally; reweighted right after an intro card)."""
+    if not attempt.get('after_intro'):
+        return 1.0
+    return INTRO_CORRECT_WEIGHT if int(attempt.get('correct', 0)) == 1 else INTRO_WRONG_WEIGHT
+
+
 def exercise_from_attempt(attempt, index, word_key=None):
     """Build single-target causal exercise dict from a stored learner attempt."""
     wk = word_key or attempt.get('word_key') or attempt['word_id']
@@ -107,6 +114,8 @@ DUE_P = 0.70                     # predicted recall below the learning-zone targ
 DUE_DROP = 0.06                  # ... and so does a predicted drop of this much since the word was last answered
 CONFUSION_BONUS = 0.10           # utility bonus for a word the learner recently confused with another catalog word
 ASSISTED_BONUS = 0.15            # utility bonus for an unassisted re-check after a hint-assisted answer
+INTRO_CORRECT_WEIGHT = 0.25      # a correct answer right after the new-word intro card is weak evidence (word just shown) ...
+INTRO_WRONG_WEIGHT = 2.0         # ... while a wrong one right after the card is strong evidence of difficulty
 APRIORI_SELECTION_WEIGHT = 0.0   # co-error rules are explanation only (no within-learner predictive value on DEV)
 WELCOME_BACK_DAYS = 0.5          # gap since the last answer that triggers the "welcome back" summary
 TOPIC_UNLOCK_SHARE = 0.5         # share of a topic's words mastered before the next topic is suggested
@@ -333,8 +342,12 @@ class TutorEngine:
             if attempt.get('word_id') not in self._v2_words:
                 continue
             wk = attempt.get('word_key') or self.canonical_word_key(attempt['word_id'])
-            ex = exercise_from_attempt(attempt, index, word_key=wk)
-            observe_temporal_exercise(ex, learning)
+            # HGB history holds whole answers only, so a weight of 1/4 cannot be expressed: a correct
+            # answer right after the intro card is left out (closest to 1/4, and it is mostly a copy of the
+            # card), a wrong one is kept once (adding it twice would invent a fake extra exercise).
+            if not (attempt.get('after_intro') and int(attempt['correct']) == 1):
+                ex = exercise_from_attempt(attempt, index, word_key=wk)
+                observe_temporal_exercise(ex, learning)
             observe_profile_attempt(
                 history=profile,
                 word_key=wk,
@@ -342,6 +355,7 @@ class TutorEngine:
                 day=float(attempt['day']),
                 correct=int(attempt['correct']),
                 hard_words=self.hard_words,
+                weight=evidence_weight(attempt),
             )
         return learning, profile
 
@@ -1141,7 +1155,11 @@ class TutorEngine:
         hint_used = int(hint_level) > 0
         q_start = question.get('question_started_at') or question['started_at']
         elapsed_q = max(0.0, now - float(q_start))
-        slam_updated = (actual_fmt in (TEXT, LISTEN)) and (not bool(assisted_correct))
+        after_intro = bool(session['kind'] == 'practice' and question.get('intro_started_at') is not None)
+        slam_updated = (
+            (actual_fmt in (TEXT, LISTEN)) and (not bool(assisted_correct))
+            and not (after_intro and int(correct) == 1)
+        )
         raw_correct = int(bool(correct) or bool(assisted_correct) or bool(passed_on_retry))
 
         attempt = {
@@ -1167,6 +1185,8 @@ class TutorEngine:
             'typed_fallback_matched': typed_fallback_matched,
             'slam_history_updated': slam_updated,
             'intro_duration_sec': question.get('intro_duration_sec'),
+            # first answer right after this word's intro card (weighted as evidence, see evidence_weight)
+            'after_intro': after_intro,
             'day': day_now,
             'time_simulated': sim_offset > 0.0,
             'demo_time_offset_days': sim_offset,
@@ -1437,14 +1457,17 @@ class TutorEngine:
 
         skill = Beta(1, 1)-smoothed accuracy over the last MODE_WINDOW unassisted answers in that mode,
         so one old slip does not dominate and an untried mode sits at the neutral 0.5.
+        Answers are weighted by evidence_weight(): right after a new word's intro card a correct answer
+        counts 1/4 and a wrong one twice. `correct` is the weighted number of correct answers, so a
+        correct answer right after the card cannot pass a mode on its own (0.25 < 1).
         """
-        raw: dict[str, dict[str, list[int]]] = {}
+        raw: dict[str, dict[str, list[tuple[int, float]]]] = {}
         for a in state.get('attempts', []):
             fmt = a.get('format')
             if fmt not in MODE_LABELS:
                 continue
             ok = int(a.get('correct', 0)) == 1 and not a.get('assisted_correct')
-            raw.setdefault(a['word_id'], {}).setdefault(fmt, []).append(int(ok))
+            raw.setdefault(a['word_id'], {}).setdefault(fmt, []).append((int(ok), evidence_weight(a)))
         out = {}
         for wid, modes in raw.items():
             out[wid] = {}
@@ -1452,9 +1475,11 @@ class TutorEngine:
                 recent = seq[-MODE_WINDOW:]
                 out[wid][fmt] = {
                     'n': len(seq),
-                    'correct': sum(seq),
-                    'last': seq[-1],
-                    'skill': round((sum(recent) + 1.0) / (len(recent) + 2.0), 4),
+                    'correct': round(sum(c * w for c, w in seq), 4),
+                    'last': seq[-1][0],
+                    'skill': round(
+                        (sum(c * w for c, w in recent) + 1.0) / (sum(w for _, w in recent) + 2.0), 4
+                    ),
                 }
         return out
 
@@ -1508,7 +1533,7 @@ class TutorEngine:
                 sc = scores[w['id']]
                 p_now = float(sc['p_correct'])
                 p_future = float(future[w['id']]['p_correct'])
-                n_correct = sum(int(a['correct']) for a in hist)
+                n_correct = sum(int(a['correct']) * evidence_weight(a) for a in hist)  # weighted (intro: 1/4)
                 p_after = next((a.get('p_after') for a in reversed(hist) if a.get('p_after') is not None), None)
                 forgot = p_after is not None and (float(p_after) - p_now) >= DUE_DROP
                 if p_now < DUE_P or forgot:
