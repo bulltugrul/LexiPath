@@ -169,6 +169,14 @@ def create_app(db_path=None):
         )
         return jsonify(engine.payload(state))
 
+    @app.post('/api/learners/<learner_id>/topics')
+    def add_topic(learner_id):
+        data = body()
+        if not isinstance(data.get('add'), str):
+            raise TutorError('Provide the topic id to add.')
+        state = _change_active_state(learner_id, lambda s: engine.add_topic(s, data['add']))
+        return jsonify(engine.payload(state))
+
     @app.post('/api/learners/<learner_id>/hint')
     def hint(learner_id):
         data = body()

@@ -39,6 +39,7 @@ const appState = {
   busy: false,
   chat: null,
   board: null,
+  welcomeSeen: new Set(),
   interestProfile: null,
 };
 
@@ -760,6 +761,7 @@ function renderSidebarPanel(data) {
       <div class="panel">
         <h2>Active Topics</h2>
         <div class="topic-tags">${data.learner.topics.map((t) => `<span>${esc(topicTitle(t))}</span>`).join('')}</div>
+        ${data.mastery ? `<p class="small-copy">Words: ${data.mastery.counts.mastered} mastered · ${data.mastery.counts.learning} learning · ${data.mastery.counts.due} due · ${data.mastery.counts.new} new</p>` : ''}
         ${data.learner.interest ? `
           <h2 style="margin-top:14px">Your Interests</h2>
           <p class="small-copy">From ${esc((data.learner.interest.modalities || []).map((m) => ({ text_voice: 'chat', visual: 'pictures', in_practice: 'your answers' }[m] || m)).join(' + '))}. Words from your favourite topics get a small priority boost.</p>
@@ -1416,6 +1418,95 @@ function wireTutorEvents(data) {
   }
 }
 
+/* -------------------------------------------------------------------------
+ * Word map, welcome back and topic progression
+ * ------------------------------------------------------------------------- */
+
+const STATUS_META = {
+  mastered: { label: 'Mastered', cls: 'st-mastered' },
+  learning: { label: 'Learning', cls: 'st-learning' },
+  due: { label: 'Review due', cls: 'st-due' },
+  new: { label: 'New', cls: 'st-new' },
+};
+
+function wordMapHtml(data) {
+  const m = data.mastery;
+  if (!m) return '';
+  const rows = data.learner.topics.map((t) => {
+    const st = m.topics[t] || {};
+    const chips = m.words.filter((w) => w.topic === t).map((w) => {
+      const meta = STATUS_META[w.status];
+      const tip = `${w.english}${w.p_now !== null ? ` · recall now ${pct(w.p_now)}` : ''}`;
+      return `<span class="word-chip ${meta.cls}" title="${esc(tip)}">${esc(w.spanish)}</span>`;
+    }).join('');
+    return `
+      <div class="wordmap-topic">
+        <div class="wordmap-head"><strong>${esc(topicTitle(t))}</strong><small>${st.mastered || 0}/${st.total || 0} mastered</small></div>
+        <div class="wordmap-chips">${chips}</div>
+      </div>`;
+  }).join('');
+  const legend = Object.entries(STATUS_META).map(([k, v]) => `<span class="word-chip ${v.cls}">${esc(v.label)} · ${m.counts[k] || 0}</span>`).join('');
+  return `
+    <div class="panel wordmap" style="margin-top:20px">
+      <h2>Your Word Map</h2>
+      <p class="small-copy">Status from the recall model right now: mastered = at least 2 correct answers (last one correct) and a memory half-life of 7+ days; review due = predicted recall under 70% or more time passed than the word's half-life.</p>
+      <div class="wordmap-legend">${legend}</div>
+      ${rows}
+    </div>`;
+}
+
+function welcomeBackHtml(data) {
+  const w = data.welcome_back;
+  if (!w) return '';
+  const key = `${data.learner.id}:${w.days_away}`;
+  if (appState.welcomeSeen.has(key)) return '';
+  const days = w.days_away >= 1 ? `${Math.round(w.days_away)} day${Math.round(w.days_away) === 1 ? '' : 's'}` : `${Math.round(w.days_away * 24)} hours`;
+  const dueList = w.due_words.map((d) => `<strong>${esc(d.spanish)}</strong> (${esc(d.english)}, ${pct(d.p_now)})`).join(', ');
+  return `
+    <div class="welcome-card" data-welcome-key="${esc(key)}">
+      <div>
+        <strong>Welcome back! It has been ${esc(days)}.</strong>
+        <p>${w.due_count
+          ? `${w.due_count} word${w.due_count === 1 ? ' is' : 's are'} due for review and the tutor will prioritise them in review slots: ${dueList}.`
+          : 'Your memory is holding well: no word is due for review yet.'} You have mastered ${w.mastered_count} word${w.mastered_count === 1 ? '' : 's'} so far.</p>
+      </div>
+      <button type="button" class="secondary-button" id="welcome-dismiss">Let's go</button>
+    </div>`;
+}
+
+function topicSuggestionHtml(data) {
+  const t = data.topic_suggestion;
+  if (!t) return '';
+  return `
+    <div class="welcome-card topic-suggest">
+      <div>
+        <strong>Ready for something new?</strong>
+        <p>You have mastered half of ${esc(t.because_of.join(', '))}. ${t.interest ? `Based on your interests, ` : ''}I suggest adding <strong>${esc(t.title)}</strong>.</p>
+      </div>
+      <button type="button" class="primary-button" id="add-topic-btn" data-topic="${esc(t.topic)}">Add ${esc(t.title)}</button>
+    </div>`;
+}
+
+function wireProgressExtras(data) {
+  document.getElementById('welcome-dismiss')?.addEventListener('click', () => {
+    const card = document.querySelector('[data-welcome-key]');
+    if (card) appState.welcomeSeen.add(card.getAttribute('data-welcome-key'));
+    renderTutor();
+  });
+  document.getElementById('add-topic-btn')?.addEventListener('click', async (e) => {
+    if (appState.busy) return;
+    appState.busy = true;
+    try {
+      appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/topics`, {
+        method: 'POST',
+        body: JSON.stringify({ add: e.currentTarget.getAttribute('data-topic') }),
+      });
+      renderTutor();
+    } catch (err) { showError(err.message); }
+    finally { appState.busy = false; }
+  });
+}
+
 function renderTutor() {
   const data = appState.data;
   if (!data) {
@@ -1435,8 +1526,9 @@ function renderTutor() {
 
   const screen = document.getElementById('screen');
   if (data.stage === 'summary') {
-    screen.innerHTML = renderSummaryScreen(data);
+    screen.innerHTML = welcomeBackHtml(data) + topicSuggestionHtml(data) + renderSummaryScreen(data) + wordMapHtml(data);
     wireTutorEvents(data);
+    wireProgressExtras(data);
     return;
   }
 
@@ -1456,12 +1548,15 @@ function renderTutor() {
     </div>
     <div class="progress-track"><div class="progress-fill" style="width:${pctProg}%"></div></div>
     ${data.notice ? `<div class="hint-banner">${esc(data.notice)}</div>` : ''}
+    ${welcomeBackHtml(data)}
+    ${data.stage === 'question' && sess.position === 0 ? topicSuggestionHtml(data) : ''}
     <div class="question-layout">
       <div>${mainBody}</div>
       ${renderSidebarPanel(data)}
     </div>`;
 
   wireTutorEvents(data);
+  wireProgressExtras(data);
 }
 
 async function openHowItWorks() {
