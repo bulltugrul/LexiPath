@@ -886,7 +886,14 @@ class TutorEngine:
         state['model_update_notice'] = None
 
         introduced = state.setdefault('introduced_words', [])
-        if session['kind'] == 'practice' and word['id'] not in seen and word['id'] not in introduced:
+        first_time = session['kind'] == 'practice' and word['id'] not in seen and word['id'] not in introduced
+        if first_time and mode == LISTEN:
+            # Listening is an audio task: showing the word card first would give the answer away.
+            # Ask first, then reveal spelling, meaning and picture on the feedback card.
+            pending['first_encounter'] = True
+            introduced.append(word['id'])
+            state['stage'] = 'question'
+        elif first_time:
             pending['intro_started_at'] = now_ts
             pending['question_started_at'] = None
             state['stage'] = 'intro'
@@ -1181,6 +1188,7 @@ class TutorEngine:
             'typed_fallback_matched': typed_fallback_matched,
             'slam_history_updated': slam_updated,
             'intro_duration_sec': attempt['intro_duration_sec'],
+            'first_encounter': bool(question.get('first_encounter')),
             'elapsed_seconds': elapsed_q,
             'submitted': submitted_label,
             'expected': expected_es,
