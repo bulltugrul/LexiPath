@@ -85,11 +85,11 @@ class TestInterestChatFlow(unittest.TestCase):
         self.assertEqual(start['tutor_reply'], CHAT_QUESTIONS[0])
         self.assertFalse(start['done'])
         msgs = []
-        for text in ['I love cooking pasta', 'I would take the train and visit museums', 'My dog is my best friend']:
+        for text in ['I love cooking pasta and my dog', 'I would take the train and visit museums']:
             msgs.append({'text': text, 'source': 'text'})
             res = self.client.post('/api/interest/analyze', json={'messages': msgs}).get_json()
         self.assertTrue(res['done'])
-        self.assertEqual(len(res['turns']), 3)
+        self.assertEqual(len(res['turns']), 2)
         for topic in ('food', 'travel_objects', 'animals'):
             self.assertIn(topic, res['suggested_topics'])
         self.assertIn('pictures', res['tutor_reply'])
