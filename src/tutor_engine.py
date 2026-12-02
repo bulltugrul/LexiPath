@@ -30,7 +30,7 @@ from adaptive_policy import (
     format_half_life_label,
     pick_visual_distractors,
 )
-from learning_evidence import attempt_summary, pattern_guidance
+from learning_evidence import attempt_summary, is_recall_answer, pattern_guidance
 from kademe2_models import (
     COG_FEATURES,
     cognitive_feature_row,
@@ -117,7 +117,7 @@ INTEREST_NEIGHBOUR_BONUS = 0.05  # word visually close (CV k-NN, same topic) to 
 INTEREST_CHECK_EVERY = 4         # ask "enjoying <topic>?" after every N practice answers
 INTEREST_LEARNING_RATE = 0.3     # online update step for in-practice like/dislike answers
 MASTERED_HORIZON_DAYS = 7.0      # 'mastered' needs the HGB recall predicted this many days ahead ...
-MASTERED_FUTURE_P = 0.80         # ... to stay at or above this level (plus Write + Listen each passed, last Write and last Listen answer correct)
+MASTERED_FUTURE_P = 0.80         # ... to stay at or above this level (plus Write + Listen each passed, last Write and last Listen answer correct, one clean correct >= 1 day after first seen)
 DUE_P = 0.70                     # predicted recall below the learning-zone target (0.70) means review is due
 DUE_DROP = 0.06                  # ... and so does a predicted drop of this much since the word was last answered
 CONFUSION_BONUS = 0.10           # utility bonus for a word the learner recently confused with another catalog word
@@ -129,7 +129,10 @@ WELCOME_BACK_DAYS = 0.5          # gap since the last answer that triggers the "
 TOPIC_UNLOCK_SHARE = 0.5         # share of a topic's words mastered before the next topic is suggested
 MODE_WINDOW = 4                  # last N answers per (word, mode) used for the per-mode skill estimate
 MODE_NEED_WEIGHT = 0.35          # utility bonus per unit gap between a word's modes (weak mode up, strong mode down)
-SPEAK_REST_DAYS = 3.0            # a word passed in Speak (first try, no hint) rests from the Speak slot this long ...
+NEW_WORD_GRACE_DAYS = 1.0        # a word answered only right after its intro card stays 'learning' (not 'due') this long
+RELEARN_AFTER_MISSES = 3        # misses in a row since the last intro card that bring the card back
+MASTERED_MIN_SPAN_DAYS = 1.0     # 'mastered' needs a clean correct core answer this long after the first answer
+SPEAK_REST_DAYS = 3.0           # a word passed in Speak (first try, no hint) rests from the Speak slot this long ...
 SPEAK_PASS_PENALTY = 0.30        # ... through this utility penalty, so the Speak slot moves on to other words
 CORE_MODES = (TEXT, LISTEN)     # modes a word must pass separately before it counts as 'mastered'
 MODE_LABELS = {TEXT: 'Writing', LISTEN: 'Listening', SPEAK: 'Speaking', VISUAL: 'Visual'}
@@ -782,7 +785,7 @@ class TutorEngine:
         missed_keys = {
             a.get('word_key') or self.canonical_word_key(a['word_id'])
             for a in state['attempts']
-            if int(a['correct']) == 0
+            if int(a.get('raw_correct', a['correct'])) == 0
         }
         cand_keys = {self.canonical_word_key(w) for w in pool}
         co_recs = get_co_error_recommendations(missed_keys, self.apriori_rules, cand_keys)
@@ -995,7 +998,8 @@ class TutorEngine:
             a['word_id'] == word['id'] and int(a.get('raw_correct', a['correct']))
             for a in state['attempts']
         )
-        if session['kind'] == 'practice' and not ever_right and word['id'] not in introduced:
+        relearn = session['kind'] == 'practice' and self.misses_since_card(state, word['id']) >= RELEARN_AFTER_MISSES
+        if session['kind'] == 'practice' and (relearn or (not ever_right and word['id'] not in introduced)):
             pending['intro_started_at'] = now_ts
             pending['question_started_at'] = None
             state['stage'] = 'intro'
@@ -1011,9 +1015,26 @@ class TutorEngine:
                 'example_es': word.get('example_es', ''),
                 'example_en': word.get('example_en', ''),
                 'mode': mode,
+                # shown again after RELEARN_AFTER_MISSES misses in a row (not a first encounter)
+                'relearn': bool(relearn),
             }
         else:
             state['stage'] = 'question'
+
+    @staticmethod
+    def misses_since_card(state: dict, word_id: str) -> int:
+        """Misses in a row on this word (any mode) since its last intro card, counted from the latest answer.
+        A hint-assisted or second-try pass is not a miss; it stops the run."""
+        run = 0
+        for a in reversed(state.get('attempts', [])):
+            if a['word_id'] != word_id:
+                continue
+            if a.get('after_intro'):
+                break
+            if int(a.get('raw_correct', a['correct'])):
+                break
+            run += 1
+        return run
 
     def complete_intro(self, state: dict, question_id: str | None = None) -> None:
         if state.get('stage') != 'intro':
@@ -1132,7 +1153,12 @@ class TutorEngine:
         """Isolated Demo Time Simulation: shifts virtual clock forward without altering past history."""
         session = state.get('session') or {}
         if reset:
-            state['demo_time_offset_days'] = 0.0
+            # Answers given during the warp are stored at warped days, and the clock may not run backwards
+            # past them. Keep just enough offset to resume from the last answer, so real time keeps
+            # passing from there (an offset of 0 froze the clock until real time caught up).
+            prior_day = float(state['attempts'][-1]['day']) if state.get('attempts') else 0.0
+            elapsed_real = max(0.0, (time.time() - float(state['created_at'])) / 86400.0)
+            state['demo_time_offset_days'] = max(0.0, prior_day - elapsed_real)
         elif delta_days is not None:
             d = float(delta_days)
             if d <= 0 or d > 365:
@@ -1207,7 +1233,10 @@ class TutorEngine:
             (actual_fmt in (TEXT, LISTEN)) and (not bool(assisted_correct))
             and not (after_intro and int(correct) == 1)
         )
-        raw_correct = int(bool(correct) or bool(assisted_correct) or bool(passed_on_retry))
+        # What the learner actually got right (the recall-model label `correct` stays 0 for help, retries and
+        # typed Speak fallbacks). Counters such as the round's wrong count and missed-word lists use this.
+        raw_correct = int(bool(correct) or bool(assisted_correct) or bool(passed_on_retry)
+                          or bool(typed_fallback_matched))
 
         attempt = {
             'id': question['id'],
@@ -1262,7 +1291,9 @@ class TutorEngine:
         if assisted_correct:
             if word['id'] not in assisted_queue:
                 assisted_queue.append(word['id'])
-        elif word['id'] in assisted_queue:
+        elif word['id'] in assisted_queue and actual_fmt in CORE_MODES and not hint_used:
+            # Only an unassisted Write/Listen answer is the promised re-check; a 4-option picture pick,
+            # a Speak prompt or a typed fallback does not test the same recall.
             assisted_queue.remove(word['id'])
             attempt['after_assisted_hint'] = True
 
@@ -1280,7 +1311,7 @@ class TutorEngine:
 
         session['answers'].append(attempt['id'])
         session['word_counts'][word['id']] = session['word_counts'].get(word['id'], 0) + 1
-        if not raw_correct:  # a hint-assisted answer or a Speak pass on a later try is not a miss
+        if not raw_correct:  # a hint-assisted answer, a Speak pass on a later try or a matched typed fallback is not a miss
             session['wrong_counts'][word['id']] = session['wrong_counts'].get(word['id'], 0) + 1
         session['position'] += 1
         session['pending'] = None
@@ -1482,8 +1513,13 @@ class TutorEngine:
                 'day': round(self.effective_day(state), 4),
             })
             queue = state.setdefault('confusion_review_queue', [])
-            if other['topic_id'] in state['topics'] and other['id'] not in queue:
-                queue.append(other['id'])  # contrast the two words again soon (only words the learner practises)
+            # Only a word the learner has already met is a real mix-up worth contrasting again; a random
+            # catalog word typed by a guesser was never taught, so it is not pulled forward.
+            met = other['id'] in state.get('introduced_words', []) or any(
+                a['word_id'] == other['id'] for a in state.get('attempts', []))
+            contrast = other['topic_id'] in state['topics'] and met
+            if contrast and other['id'] not in queue:
+                queue.append(other['id'])
             return {
                 **grade,
                 'match_kind': 'confused_word',
@@ -1491,9 +1527,10 @@ class TutorEngine:
                     f'"{other["target_word"]}" is a real Spanish word, but it means "{other.get("english", "")}". '
                     f'"{word.get("english", "")}" is "{target}". '
                 + (
-                    'Both words will come back soon so you can tell them apart.'
-                    if other['topic_id'] in state['topics']
-                    else 'This word will come back soon.'
+                    f'"{target}" will come back for review, and "{other["target_word"]}" soon after, '
+                    'so you can tell them apart.'
+                    if contrast
+                    else f'"{target}" will come back for review.'
                 )
                 ),
             }
@@ -1585,7 +1622,8 @@ class TutorEngine:
         # writes well but cannot recognise by ear (or the other way round) still needs review.
         scores = {m: self.score(state, seen, m) if seen else {} for m in CORE_MODES}
         # What-if: the same HGB recall model queried MASTERED_HORIZON_DAYS from now (no new practice).
-        future_day = self.effective_day(state) + MASTERED_HORIZON_DAYS
+        today = self.effective_day(state)
+        future_day = today + MASTERED_HORIZON_DAYS
         future = {m: self.score(state, seen, m, day_override=future_day) if seen else {} for m in CORE_MODES}
         mode_stats = self.word_mode_stats(state)
         items, counts = [], Counter()
@@ -1614,12 +1652,23 @@ class TutorEngine:
                                  for m in CORE_MODES if m in last['p_after_core'])
                 else:  # answers saved before per-mode p_after: that value was the Writing prediction
                     forgot = float(last['p_after']) - p_modes[TEXT] >= DUE_DROP
-                if p_now < DUE_P or forgot:
+                # Clean Write/Listen answers other than the one right after the intro card: until there is
+                # one, the recall model has almost nothing on this learner and word (a correct answer right
+                # after the card is left out of its history), so a low p is a cold-start guess, not forgetting.
+                clean_core = [a for a in hist if a['format'] in CORE_MODES
+                              and not a.get('after_intro') and not is_helped_answer(a)]
+                first_day = float(hist[0]['day'])
+                spaced = any(int(a['correct']) == 1 and float(a['day']) - first_day >= MASTERED_MIN_SPAN_DAYS
+                             for a in clean_core)
+                if not clean_core and today - float(hist[-1]['day']) < NEW_WORD_GRACE_DAYS:
+                    status = 'learning'
+                elif p_now < DUE_P or forgot:
                     status = 'due'
                 elif (
                     core_last_ok
                     and p_future >= MASTERED_FUTURE_P
                     and not missing
+                    and spaced  # recalled correctly at least a day after first meeting the word
                 ):
                     status = 'mastered'
                 else:
@@ -1738,10 +1787,12 @@ class TutorEngine:
             return
 
         hint_lvl = int(question.get('hint_level', 0))
-        first_try_pass = (tries == 1 and hint_lvl == 0)
+        # The only Speak hint is a general pronunciation tip ("listen again, speak clearly"); it never shows
+        # the word, so a first-try pass after it is still an unassisted pass.
+        first_try_pass = tries == 1
         ml_correct = 1 if first_try_pass else 0
         passed_on_retry = tries > 1
-        assisted = (tries == 1 and hint_lvl > 0)
+        assisted = False
         outcome_kind = (
             'standard'
             if first_try_pass
@@ -1828,7 +1879,10 @@ class TutorEngine:
                 queue.append(task['word_id'])
 
     def progress(self, state: dict) -> dict:
-        attempts = state.get('attempts', [])
+        all_attempts = state.get('attempts', [])
+        # Shown accuracy counts unaided recall answers only (see is_recall_answer); answers right only with
+        # help are reported apart as 'helped', and answers right after an intro card as 'after_intro'.
+        attempts = [a for a in all_attempts if is_recall_answer(a)]
         modes = {}
         for key, mode in [('text', TEXT), ('listen', LISTEN), ('speak', SPEAK), ('visual', VISUAL)]:
             recs = [a for a in attempts if a['format'] == mode]
@@ -1836,6 +1890,7 @@ class TutorEngine:
                 'count': len(recs),
                 'correct': sum(a['correct'] for a in recs),
                 'rate': sum(a['correct'] for a in recs) / len(recs) if recs else None,
+                'helped': sum(1 for a in all_attempts if a['format'] == mode and is_helped_answer(a)),
             }
 
         _, profile_history = self.histories(state)
@@ -1858,6 +1913,9 @@ class TutorEngine:
             'total': len(attempts),
             'correct': correct_so_far,
             'rate': correct_so_far / len(attempts) if attempts else None,
+            'helped': sum(1 for a in all_attempts if is_helped_answer(a)),
+            'after_intro': sum(1 for a in all_attempts if a.get('after_intro')),
+            'all_answers': len(all_attempts),
             'modes': modes,
             'profile': profile,
             'next_round_preview': next_round_preview,
@@ -1870,10 +1928,12 @@ class TutorEngine:
                     'english': self.words[a['word_id']].get('english', '') if a['word_id'] in self.words else '',
                     'format': a['format'],
                     'correct': a['correct'],
+                    'helped': is_helped_answer(a),
+                    'after_intro': bool(a.get('after_intro')),
                     'timestamp': a['timestamp'],
                     'time_simulated': bool(a.get('time_simulated')),
                 }
-                for a in attempts[-8:][::-1]
+                for a in all_attempts[-8:][::-1]
             ],
         }
 
@@ -1883,14 +1943,17 @@ class TutorEngine:
         public_session = {key: session[key] for key in ('id', 'kind', 'round_number', 'position', 'total', 'completed')}
         results = [a for a in state['attempts'] if a['session_id'] == session['id']]
         public_session['correct'] = sum(a['correct'] for a in results)
+        public_session['helped'] = sum(1 for a in results if is_helped_answer(a) or a.get('typed_fallback_matched'))
         public_session['categories'] = dict(Counter(a['category'] for a in results))
-        public_session['wrong_words'] = list(
-            dict.fromkeys(
-                (self.words[a['word_id']]['target_word'] if a['word_id'] in self.words else a['word_id'])
-                for a in results
-                if not a['correct']
-            )
-        )
+
+        def _spanish(a):
+            return self.words[a['word_id']]['target_word'] if a['word_id'] in self.words else a['word_id']
+
+        # Missed = really not known (a hint-assisted or second-try pass is listed apart, not as a miss).
+        public_session['wrong_words'] = list(dict.fromkeys(
+            _spanish(a) for a in results if not int(a.get('raw_correct', a['correct']))))
+        public_session['helped_words'] = list(dict.fromkeys(
+            _spanish(a) for a in results if is_helped_answer(a)))
         public_session['round_plan'] = copy.deepcopy(session.get('round_plan'))
 
         question = None

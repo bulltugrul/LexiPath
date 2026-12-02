@@ -50,14 +50,19 @@ class ProfileHistoryV2:
     recent_36: deque = field(default_factory=lambda: deque(maxlen=36))
     word_outcomes: dict = field(default_factory=lambda: defaultdict(list))
     last_word_day: dict = field(default_factory=dict)
-    ret_w_sum: float = 0.0
+    ret_w_sum: float = 0.0     # sum of (gap weight x evidence weight): denominator of the retention mean
     ret_wc_sum: float = 0.0
-    hard_n: int = 0
-    hard_correct: int = 0
-    text_total: float = 0.0    # all Writing answers ever (weighted, not windowed); evidence for confidence only
-    listen_total: float = 0.0  # all Listening answers ever (weighted, not windowed); evidence for confidence only
+    ret_n_sum: float = 0.0     # sum of gap weights alone: how much retention evidence there is (n_j)
+    hard_n: int = 0            # hard-word answers (count, n_j)
+    hard_correct: float = 0.0  # weighted correct hard-word answers ...
+    hard_w: float = 0.0        # ... over their weighted total (the accuracy)
+    text_total: float = 0.0    # all Writing answers ever (count, not windowed); evidence for confidence only
+    listen_total: float = 0.0  # all Listening answers ever (count, not windowed); evidence for confidence only
     # Evidence weight of each answer in the windows above (1.0 for SLAM and normal app answers;
     # an answer right after a new-word intro card counts 0.25 if correct, 2.0 if wrong).
+    # The weight changes how much an answer moves an accuracy, never how many answers there are:
+    # each answer counts once in n_j and in confidence (a wrong answer counted twice would make the
+    # profile trust the learner's own data sooner than real evidence allows).
     recent_text_w: deque = field(default_factory=lambda: deque(maxlen=30))
     recent_listen_w: deque = field(default_factory=lambda: deque(maxlen=30))
     word_weights: dict = field(default_factory=lambda: defaultdict(list))
@@ -74,9 +79,9 @@ def observe_profile_attempt(
 ) -> None:
     """Update 6D behavioral accumulators for a single completed target attempt.
 
-    `weight` scales how much evidence the answer carries in the accuracy-type dimensions
-    (text, listen, repeat improvement, retention, hard words) and in confidence. Session
-    stability uses the plain answer sequence.
+    `weight` scales how much the answer moves the accuracy-type dimensions (text, listen,
+    repeat improvement, retention, hard words). Evidence counts (n_j, confidence) count each
+    answer once. Session stability uses the plain answer sequence.
     """
     c = 1 if int(correct) == 1 else 0
     wt = float(weight)
@@ -87,11 +92,11 @@ def observe_profile_attempt(
     if mode == 'reverse_translate':
         history.recent_text.append(c)
         history.recent_text_w.append(wt)
-        history.text_total += wt
+        history.text_total += 1
     elif mode == 'listen':
         history.recent_listen.append(c)
         history.recent_listen_w.append(wt)
-        history.listen_total += wt
+        history.listen_total += 1
 
     history.word_outcomes[word_key].append(c)
     history.word_weights[word_key].append(wt)
@@ -99,13 +104,15 @@ def observe_profile_attempt(
     prev_day = history.last_word_day.get(word_key)
     if prev_day is not None and d > prev_day:
         dt_hours = (d - prev_day) * 24.0
-        w = wt * math.log1p(dt_hours) / _LOG1P_24
-        history.ret_w_sum += w
-        history.ret_wc_sum += w * c
+        gap = math.log1p(dt_hours) / _LOG1P_24
+        history.ret_n_sum += gap
+        history.ret_w_sum += wt * gap
+        history.ret_wc_sum += wt * gap * c
     history.last_word_day[word_key] = d
 
     if word_key in hard_words:
-        history.hard_n += wt
+        history.hard_n += 1
+        history.hard_w += wt
         history.hard_correct += wt * c
 
 
@@ -132,9 +139,10 @@ def observe_profile_exercise(
 def extract_raw_profile_v2(history: ProfileHistoryV2) -> tuple[dict[str, float], dict[str, float]]:
     """Compute unshrunk 6D measurements and effective sample counts n_j."""
     def _weighted(values, weights):
+        """(number of answers, evidence-weighted mean): the weight moves the mean, not the count."""
         ws = list(weights) if len(weights) == len(values) else [1.0] * len(values)
-        n = float(sum(ws))
-        return n, (float(sum(v * w for v, w in zip(values, ws)) / n) if n > 0 else 0.0)
+        total_w = float(sum(ws))
+        return float(len(values)), (float(sum(v * w for v, w in zip(values, ws)) / total_w) if total_w > 0 else 0.0)
 
     n_text, text_acc = _weighted(history.recent_text, history.recent_text_w)
     n_listen, listen_acc = _weighted(history.recent_listen, history.recent_listen_w)
@@ -151,11 +159,13 @@ def extract_raw_profile_v2(history: ProfileHistoryV2) -> tuple[dict[str, float],
     _, mean1 = _weighted(occ1, w1)
     rep_imp = float(mean2 - mean1) if n_rep > 0 else 0.0
 
-    n_ret = float(history.ret_w_sum)
-    ret_acc = float(history.ret_wc_sum / n_ret) if n_ret > 0 else 0.0
+    # Older pickled/serialised histories may lack the count fields: fall back to the weighted sums.
+    n_ret = float(getattr(history, 'ret_n_sum', 0.0) or history.ret_w_sum)
+    ret_acc = float(history.ret_wc_sum / history.ret_w_sum) if history.ret_w_sum > 0 else 0.0
 
     n_hard = float(history.hard_n)
-    hard_acc = float(history.hard_correct / n_hard) if n_hard > 0 else 0.0
+    hard_w = float(getattr(history, 'hard_w', 0.0) or history.hard_n)
+    hard_acc = float(history.hard_correct / hard_w) if hard_w > 0 else 0.0
 
     blocks = len(history.recent_36) // 6
     if blocks >= 2:

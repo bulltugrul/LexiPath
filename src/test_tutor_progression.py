@@ -31,6 +31,15 @@ def play(engine: TutorEngine, state: dict, steps: int, accuracy: float = 0.9, se
                 engine.answer(state, p['id'], None, dont_know=True)
 
 
+def play_over_days(engine: TutorEngine, state: dict, steps: int, days: int = 3, accuracy: float = 0.9,
+                   seed: int = 0) -> None:
+    """play() spread over `days` study days ('mastered' needs a correct answer a day after first meeting a word)."""
+    for d in range(days):
+        if d:
+            state['created_at'] -= 1.2 * 86400.0  # the next session happens ~1.2 days later
+        play(engine, state, steps // days, accuracy=accuracy, seed=seed + d)
+
+
 class TestErrorDiagnosis(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -51,6 +60,7 @@ class TestErrorDiagnosis(unittest.TestCase):
         p = self._text_question(state)
         target = e.words[p['word_id']]
         other = next(w for w in e.catalog['words'] if w['id'] != target['id'] and w['topic_id'] == target['topic_id'])
+        state['introduced_words'].append(other['id'])  # a word already met: a real mix-up worth contrasting
         e.answer(state, p['id'], f"el {other['target_word']}")
         hint = state['feedback']['spelling_hint']
         self.assertEqual(hint['match_kind'], 'confused_word')
@@ -81,7 +91,7 @@ class TestMasteryAndProgression(unittest.TestCase):
     def setUpClass(cls):
         cls.engine = TutorEngine()
         cls.state = cls.engine.new_learner('Prog', ['animals', 'food'], [{'text': 'I love fashion and clothes'}])
-        play(cls.engine, cls.state, 600)
+        play_over_days(cls.engine, cls.state, 900)
 
     def test_new_learner_has_only_new_words(self):
         state = self.engine.new_learner('Fresh', ['home'])
@@ -340,7 +350,7 @@ class TestPerModeKnowledge(unittest.TestCase):
     def test_visual_or_speak_miss_does_not_break_mastered(self):
         e = TutorEngine()
         state = e.new_learner('Keep', ['animals'])
-        play(e, state, 260, accuracy=0.95, seed=3)
+        play_over_days(e, state, 390, accuracy=0.95, seed=3)
         state['demo_time_offset_days'] = 0.0
         mastered = [w['word_id'] for w in e.word_mastery(state)['words'] if w['status'] == 'mastered']
         self.assertTrue(mastered)
@@ -479,3 +489,143 @@ class TestStartingTestStatusAndInterest(unittest.TestCase):
         self.assertEqual(e.interest_check_due(state)['topic'], 'food')
         state['interest']['checks'] = []
         self.assertEqual(e.interest_check_due(state)['topic'], 'animals')  # tie: the word just answered
+
+
+class TestRemainingAuditFixes(unittest.TestCase):
+    """Typed fallback, profile counts, re-check queue, calibration split, display, mix-ups, status rules, re-intro,
+    Speak tip and time-warp reset (audit 2026-12-02, findings 10-21)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = TutorEngine()
+
+    def _practice(self, name='Fix', topics=('animals',)):
+        e = self.engine
+        state = e.new_learner(name, list(topics))
+        play(e, state, 40, accuracy=0.9, seed=5)
+        while state['stage'] != 'summary':
+            play(e, state, 1, accuracy=0.9, seed=5)
+        e.start_session(state)
+        return state
+
+    def _open(self, state, mode):
+        e = self.engine
+        for _ in range(60):
+            if state['stage'] == 'intro':
+                e.complete_intro(state)
+            elif state['stage'] == 'feedback':
+                e.next_step(state)
+            elif state['stage'] == 'summary':
+                e.start_session(state)
+            elif state['session']['pending']['format'] == mode:
+                return state['session']['pending']
+            else:
+                play(e, state, 1, accuracy=0.9, seed=9)
+        self.fail(f'no {mode} prompt')
+
+    def test_matched_typed_fallback_is_not_a_miss(self):
+        e = self.engine
+        state = self._practice('Typed')
+        p = self._open(state, 'speak')
+        e.apply_speech_result(state, p['id'], {'passed': False, 'transcript': 'eh', 'pronunciation_score': 0.1})
+        e.answer(state, p['id'], e.words[p['word_id']]['target_word'])
+        a = state['attempts'][-1]
+        self.assertEqual((a['correct'], a['raw_correct']), (0, 1))
+        self.assertEqual(state['session']['wrong_counts'].get(p['word_id'], 0), 0)
+        prog = e.progress(state)
+        # the typed fallback is left out of the shown recall totals
+        self.assertEqual(prog['total'], sum(1 for x in state['attempts'] if is_recall(x)))
+
+    def test_profile_counts_each_answer_once(self):
+        from profiles_v2 import ProfileHistoryV2, extract_raw_profile_v2, observe_profile_attempt
+        h = ProfileHistoryV2()
+        observe_profile_attempt(h, 'gato', 'reverse_translate', 0.0, 0, set(), weight=2.0)
+        observe_profile_attempt(h, 'perro', 'reverse_translate', 0.0, 1, set(), weight=1.0)
+        raw, counts = extract_raw_profile_v2(h)
+        self.assertEqual(counts['text_accuracy'], 2.0)          # two answers, not 3
+        self.assertAlmostEqual(raw['text_accuracy'], 1.0 / 3.0)  # the wrong one still weighs double
+        self.assertEqual(h.text_total, 2)
+
+    def test_assisted_recheck_needs_a_core_answer(self):
+        e = self.engine
+        state = self._practice('Recheck')
+        p = self._open(state, 'visual')
+        state.setdefault('assisted_review_queue', []).append(p['word_id'])
+        opt = next(o for o in p['visual_options'] if o['word_id'] == p['word_id'])
+        e.answer(state, p['id'], opt['option_key'])
+        self.assertIn(p['word_id'], state['assisted_review_queue'])
+
+    def test_calibration_reports_after_intro_apart(self):
+        from evaluate_app_logs import collect
+        st = {'id': 'L', 'attempts': [
+            {'p_correct_before': 0.6, 'kind': 'practice', 'format': 'listen', 'correct': 1, 'after_intro': True},
+            {'p_correct_before': 0.6, 'kind': 'practice', 'format': 'listen', 'correct': 0},
+        ]}
+        out = collect([st])
+        self.assertEqual(out['after_intro:Listen']['count'], 1)
+        self.assertEqual(out['practice:Listen']['count'], 1)
+
+    def test_unmet_guessed_word_is_not_queued_as_mixup(self):
+        e = self.engine
+        state = e.new_learner('Guess', ['animals'])
+        p = state['session']['pending']
+        while p['format'] != 'reverse_translate':
+            e.answer(state, p['id'], None, dont_know=True)
+            e.next_step(state)
+            p = state['session']['pending']
+        seen = {a['word_id'] for a in state['attempts']} | {p['word_id']}
+        other = next(w for w in e.catalog['words'] if w['topic_id'] == 'animals' and w['id'] not in seen)
+        e.answer(state, p['id'], other['target_word'])
+        self.assertEqual(state['feedback']['spelling_hint']['match_kind'], 'confused_word')
+        self.assertNotIn(other['id'], state.get('confusion_review_queue', []))
+
+    def test_mastered_needs_a_correct_answer_a_day_later(self):
+        e = self.engine
+        state = e.new_learner('Sameday', ['animals'])
+        play(e, state, 390, accuracy=1.0, seed=4)  # all on one day
+        self.assertEqual(e.word_mastery(state)['counts']['mastered'], 0)
+
+    def test_word_answered_only_after_card_is_not_due_yet(self):
+        e = self.engine
+        state = self._practice('Grace')
+        m = e.word_mastery(state)
+        for w in m['words']:
+            hist = [a for a in state['attempts'] if a['word_id'] == w['word_id']]
+            only_card = hist and all(a.get('after_intro') or a['format'] not in ('reverse_translate', 'listen')
+                                     for a in hist)
+            if only_card:
+                self.assertEqual(w['status'], 'learning')
+
+    def test_three_misses_bring_the_card_back(self):
+        e = self.engine
+        state = {'attempts': [{'word_id': 'gato', 'after_intro': True, 'correct': 1, 'raw_correct': 1}] +
+                 [{'word_id': 'gato', 'correct': 0, 'raw_correct': 0} for _ in range(3)]}
+        self.assertEqual(TutorEngine.misses_since_card(state, 'gato'), 3)
+        state['attempts'].append({'word_id': 'gato', 'correct': 0, 'raw_correct': 1, 'assisted_correct': True})
+        self.assertEqual(TutorEngine.misses_since_card(state, 'gato'), 0)
+
+    def test_speak_tip_is_not_help(self):
+        e = self.engine
+        state = self._practice('Tip')
+        p = self._open(state, 'speak')
+        e.request_hint(state, p['id'])
+        e.apply_speech_result(state, p['id'], {'passed': True, 'transcript': 'x', 'pronunciation_score': 0.9})
+        a = state['attempts'][-1]
+        self.assertEqual(a['correct'], 1)
+        self.assertFalse(a['assisted_correct'])
+
+    def test_time_warp_reset_keeps_the_clock_running(self):
+        e = self.engine
+        state = self._practice('Warp')
+        e.warp_time(state, 5)
+        play(e, state, 6, accuracy=0.9, seed=1)
+        warped_day = float(state['attempts'][-1]['day'])
+        e.warp_time(state, reset=True)
+        self.assertAlmostEqual(e.effective_day(state), warped_day, places=3)
+        state['created_at'] -= 0.5 * 86400.0  # half a real day passes
+        self.assertAlmostEqual(e.effective_day(state), warped_day + 0.5, places=3)
+
+
+def is_recall(a):
+    from learning_evidence import is_recall_answer
+    return is_recall_answer(a)

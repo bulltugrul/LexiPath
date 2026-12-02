@@ -41,11 +41,24 @@ def pattern_guidance(profile):
     }
 
 
+def is_recall_answer(a) -> bool:
+    """An answer that shows unaided recall, the only kind the shown accuracy rates and streaks count.
+
+    Left out: the first answer right after a new word's intro card (the card has just shown the word),
+    answers right only with help (a hint, or a Speak pass on a later try; counted apart as 'helped')
+    and typed Speak fallbacks (not a spoken attempt).
+    """
+    return not (a.get('after_intro') or a.get('assisted_correct') or a.get('passed_on_retry')
+                or a.get('format') == 'speak_typed_fallback')
+
+
 def attempt_summary(attempts, words, topics):
     buckets = defaultdict(list)
     rounds = defaultdict(list)
     word_rows = defaultdict(list)
     for a in attempts:
+        if not is_recall_answer(a):
+            continue
         phase = 'diagnostic' if a.get('kind') == 'diagnostic' else 'practice'
         key = (a['topic_id'], a['format'], phase)
         buckets[key].append(a)
@@ -99,7 +112,8 @@ def attempt_summary(attempts, words, topics):
         'timeline': timeline,
         'repeated_words': repeated,
         'interpretation': (
-            'Rates reflect observed accuracy on attempted items across topics and modalities '
-            'and serve as learning progress evidence rather than formal certification.'
+            'Rates reflect observed accuracy on unaided recall answers across topics and modalities '
+            '(answers right after an intro card, answers right only with help and typed Speak fallbacks '
+            'are left out) and serve as learning progress evidence rather than formal certification.'
         ),
     }

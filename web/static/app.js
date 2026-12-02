@@ -783,11 +783,11 @@ function renderIntroCard(data) {
   return `
     <div class="panel question-card">
       <div class="badge-row">
-        <span class="badge new">Introduction Card · First Encounter</span>
+        <span class="badge new">${intro.relearn ? 'Introduction Card · Let\'s look again' : 'Introduction Card · First Encounter'}</span>
         <span class="badge">${esc(intro.topic)}</span>
         <span class="badge">Prompt ${sess.position + 1} of ${sess.total}</span>
       </div>
-      <h2>Meet your new Spanish word before practice</h2>
+      <h2>${intro.relearn ? 'This word was missed a few times in a row — here it is again' : 'Meet your new Spanish word before practice'}</h2>
       <div class="intro-grid">
         <div class="intro-visual"><img src="${esc(intro.image)}" alt="${esc(intro.english)}"></div>
         <div>
@@ -896,7 +896,9 @@ function renderHintAndSupportControls(q, noHints = false) {
     <div class="hint-box">
       <strong>Unlocked Hints (${hint.level}/${hint.max_level})</strong>
       <ul>${items.map((it) => `<li><span class="hint-tag">${esc(it.label)}:</span> ${esc(it.text)}</li>`).join('')}</ul>
-      <small class="small-copy" style="display:block;margin-top:4px;color:#92400e">Hint active — logged separately as assisted practice (does not add a miss to SLAM history); LexiPath schedules an unassisted check later.</small>
+      <small class="small-copy" style="display:block;margin-top:4px;color:#92400e">${q.mode === 'speak'
+        ? 'Pronunciation tip only — it does not show the word, so a pass still counts as unaided.'
+        : 'Hint active — logged separately as assisted practice (neither a pass nor a miss); LexiPath schedules an unassisted check later.'}</small>
     </div>` : '';
 
   return `
@@ -1117,7 +1119,7 @@ function renderSummaryScreen(data) {
               <small>${v.answered && o.id === v.expected ? `✓ ${esc(v.target_word)}${v.english ? ` (${esc(v.english)})` : ''}` : 'Choose'}</small>
             </button>`).join('')}
         </div>
-        ${v.answered ? `<p class="${v.correct ? 'result-ok' : 'result-error'}">${v.correct ? `Correct! "${esc(v.target_word)}" (${esc(v.english || '')}) queued (+0.35 bonus) for text/listen check.` : `Expected "${esc(v.target_word)}" (${esc(v.english || '')}). Queued (+0.35 bonus) for reinforcement.`} Example: ${esc(v.example)}</p>` : ''}
+        ${v.answered ? `<p class="${v.correct ? 'result-ok' : 'result-error'}">${v.correct ? `Correct! "${esc(v.target_word)}" (${esc(v.english || '')}) needs no extra review for now.` : `Expected "${esc(v.target_word)}" (${esc(v.english || '')}). Queued (+0.35 bonus) for reinforcement.`} Example: ${esc(v.example)}</p>` : ''}
       </div>`;
   } else if (!diagNeeded) {
     visualSection = `
@@ -1134,7 +1136,7 @@ function renderSummaryScreen(data) {
           <h1>${esc(data.learner.name)}'s Adaptive Analytics</h1>
           <p class="hint">${esc(prog.guidance.text)}</p>
         </div>
-        <div class="score-large">${sess.correct}/${sess.total}<small>${prog.total} total attempts (${pct(prog.rate)} accuracy)</small></div>
+        <div class="score-large">${sess.correct}/${sess.total}<small>${sess.helped ? `+${sess.helped} with help · ` : ''}${prog.total} recall answers (${pct(prog.rate)} accuracy; answers right after an intro card or with help not counted)</small></div>
       </div>
       <div class="action-row">
         <button type="button" class="primary-button" id="start-next-round-btn">${sess.kind === 'diagnostic' ? 'Start Adaptive Practice Round 1 (6 Slots)' : `Start Practice Round ${sess.round_number + 1}`}</button>
@@ -1190,7 +1192,7 @@ function renderSummaryScreen(data) {
           ${prog.recent.map((r) => `
             <li>
               <span><strong>${esc(r.word)}</strong> (${esc(MODE_META[r.format]?.short || r.format)}) ${r.time_simulated ? '<span class="badge sim">Sim Clock</span>' : ''}</span>
-              <span class="${r.correct ? 'result-ok' : 'result-error'}">${r.correct ? 'Correct' : 'Missed'}</span>
+              <span class="${r.correct ? 'result-ok' : (r.helped ? '' : 'result-error')}">${r.correct ? 'Correct' : (r.helped ? 'With help' : 'Missed')}${r.after_intro ? ' · after intro card' : ''}</span>
             </li>`).join('')}
         </ul>
       </div>

@@ -86,7 +86,10 @@ def collect(states: list[dict], include_demo: bool = False, include_simulated: b
                 continue
             if a.get('time_simulated') and not include_simulated:
                 continue
-            kind = 'diagnostic' if a.get('kind') == 'diagnostic' else 'practice'
+            # The first answer right after a new word's intro card follows a card that showed the answer, while
+            # p_correct_before was predicted before the card: it is reported apart, not as practice recall.
+            kind = ('diagnostic' if a.get('kind') == 'diagnostic'
+                    else 'after_intro' if a.get('after_intro') else 'practice')
             key = f"{kind}:{MODES.get(a.get('format'), a.get('format'))}"
             # Raw outcome: a hint-assisted correct answer is still a recall failure for the model's target.
             y = int(a.get('correct', 0))
