@@ -314,7 +314,78 @@ class TestPerModeKnowledge(unittest.TestCase):
         ]}
         s = TutorEngine.word_mode_stats(state)['gato']
         self.assertEqual(s['listen']['correct'], 1)
-        self.assertEqual((s['reverse_translate']['n'], s['reverse_translate']['correct']), (2, 0))
+        # the hinted answer is neither a pass nor a miss: only the plain wrong answer is counted
+        self.assertEqual((s['reverse_translate']['n'], s['reverse_translate']['correct']), (1, 0))
+
+    def test_helped_answer_right_after_intro_is_not_a_double_miss(self):
+        state = {'attempts': [
+            # hint + correct right after the card: stored correct=0 for the recall model, raw_correct=1
+            {'word_id': 'gato', 'format': 'reverse_translate', 'correct': 0, 'raw_correct': 1,
+             'assisted_correct': True, 'after_intro': True},
+            # Speak pass on the second try right after the card
+            {'word_id': 'perro', 'format': 'speak', 'correct': 0, 'raw_correct': 1,
+             'passed_on_retry': True, 'after_intro': True},
+        ]}
+        from tutor_engine import evidence_weight
+        self.assertEqual(evidence_weight(state['attempts'][0]), 0.25)
+        self.assertEqual(TutorEngine.word_mode_stats(state), {})
+
+    def test_speak_pass_rests_the_word_from_the_speak_slot(self):
+        stats = {'speak': {'n': 1, 'correct': 1, 'last': 1, 'last_day': 2.0, 'skill': 0.6667}}
+        self.assertLess(TutorEngine.mode_need(stats, 'speak', day=2.5)['bonus'], 0.0)
+        self.assertEqual(TutorEngine.mode_need(stats, 'speak', day=6.0)['bonus'], 0.0)  # rest is over
+        failed = {'speak': {**stats['speak'], 'last': 0}}
+        self.assertEqual(TutorEngine.mode_need(failed, 'speak', day=2.5)['bonus'], 0.0)
+
+    def test_visual_or_speak_miss_does_not_break_mastered(self):
+        e = TutorEngine()
+        state = e.new_learner('Keep', ['animals'])
+        play(e, state, 260, accuracy=0.95, seed=3)
+        state['demo_time_offset_days'] = 0.0
+        mastered = [w['word_id'] for w in e.word_mastery(state)['words'] if w['status'] == 'mastered']
+        self.assertTrue(mastered)
+        wid = mastered[0]
+        last = state['attempts'][-1]
+        for fmt in ('visual', 'speak'):
+            state['attempts'].append({**last, 'id': 'x-' + fmt, 'word_id': wid, 'format': fmt, 'correct': 0,
+                                      'raw_correct': 0, 'assisted_correct': False, 'passed_on_retry': False,
+                                      'after_intro': False})
+        row = next(w for w in e.word_mastery(state)['words'] if w['word_id'] == wid)
+        self.assertEqual(row['status'], 'mastered')
+
+    def test_word_missed_in_diagnostic_gets_an_intro_card(self):
+        e = TutorEngine()
+        state = e.new_learner('Blank', ['animals'])
+        for _ in range(12):
+            q = state['session']['pending']
+            e.answer(state, q['id'], None, dont_know=True)
+            e.next_step(state)
+        diag_words = {a['word_id'] for a in state['attempts']}
+        e.start_session(state)
+        intro_seen = set()
+        for _ in range(6):
+            if state['stage'] == 'intro':
+                intro_seen.add(state['intro_card']['word_id'])
+                e.complete_intro(state)
+            q = state['session']['pending']
+            e.answer(state, q['id'], None, dont_know=True)
+            if state['session']['completed']:
+                break
+            e.next_step(state)
+        review_words = {a['word_id'] for a in state['attempts'][12:] if a['word_id'] in diag_words}
+        self.assertTrue(review_words)
+        self.assertTrue(review_words <= intro_seen)
+
+    def test_interest_check_works_for_accented_words(self):
+        e = TutorEngine()
+        accented = next(w for w in e.catalog['words'] if w['id'] != w['target_word'])
+        state = {'session': {'kind': 'practice', 'id': 's1', 'answers': ['a'] * 4}, 'stage': 'feedback',
+                 'feedback': {'word_id': accented['id'], 'expected': accented['target_word']}}
+        due = e.interest_check_due(state)
+        self.assertIsNotNone(due)
+        self.assertEqual(due['topic'], accented['topic_id'])
+        old = {**state, 'feedback': {'expected': accented['target_word']}}  # feedback saved before the fix
+        self.assertIsNotNone(e.interest_check_due(old))
 
     def test_mastered_words_passed_both_core_modes(self):
         e = TutorEngine()

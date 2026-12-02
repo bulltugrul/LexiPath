@@ -17,6 +17,7 @@ import joblib
 import numpy as np
 
 from speech_scoring import SpeechScorer, normalize_spanish_text
+from tutor_engine import TutorError
 from vision_embeddings import select_visual_distractors
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -510,7 +511,8 @@ class CatalogVisualChecks(unittest.TestCase):
         e.prepare_visual(s)
         self.assertEqual(s['visual_task']['word_id'], first_word)
         task = s['visual_task']
-        e.answer_visual(s, task['id'], first_word)
+        wrong_pick = next(o for o in task['options'] if o != first_word)
+        e.answer_visual(s, task['id'], wrong_pick)
 
         self.assertEqual(s['attempts'], before)
         self.assertEqual(e.progress(s)['profile']['shrunk'], profile_before['shrunk'])
@@ -526,6 +528,26 @@ class CatalogVisualChecks(unittest.TestCase):
         e.answer(s, pending['id'], e.words[first_word]['target_word'])
         self.assertEqual(len(s['attempts']), 13)
         self.assertTrue(s['attempts'][-1]['after_visual_review'])
+
+    def test_correct_visual_pick_does_not_requeue_the_word(self):
+        # A right pick in the extra visual task is no reason to ask the word again (it used to get +0.35
+        # and open every round), and the same word is not offered again until it is missed anew.
+        e = self.engine
+        s = e.new_learner('Visual Right', ['animals'])
+        first_word = s['session']['pending']['word_id']
+        for _ in range(12):
+            q = s['session']['pending']
+            w = q['word_id']
+            e.answer(s, q['id'], 'wrong_answer_xyz' if w == first_word else e.words[w]['target_word'])
+            e.next_step(s)
+        e.prepare_visual(s)
+        task = s['visual_task']
+        self.assertEqual(task['word_id'], first_word)
+        e.answer_visual(s, task['id'], first_word)
+        self.assertNotIn(first_word, s['visual_review_queue'])
+        s.pop('visual_task', None)
+        with self.assertRaises(TutorError):
+            e.prepare_visual(s)  # the only missed word was just picked correctly
 
 
 if __name__ == '__main__':

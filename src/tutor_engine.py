@@ -81,7 +81,15 @@ def evidence_weight(attempt) -> float:
     """How much an answer counts as learning evidence (1.0 normally; reweighted right after an intro card)."""
     if not attempt.get('after_intro'):
         return 1.0
-    return INTRO_CORRECT_WEIGHT if int(attempt.get('correct', 0)) == 1 else INTRO_WRONG_WEIGHT
+    # Keyed on what the learner actually did: a hint-assisted correct answer or a Speak pass on a later try
+    # is stored with correct=0 for the recall model, but it is not "wrong right after the card".
+    raw = attempt.get('raw_correct', attempt.get('correct', 0))
+    return INTRO_CORRECT_WEIGHT if int(raw) == 1 else INTRO_WRONG_WEIGHT
+
+
+def is_helped_answer(attempt) -> bool:
+    """Right only with help (a hint, or a Speak pass on a later try): neither clean evidence nor a miss."""
+    return bool(attempt.get('assisted_correct') or attempt.get('passed_on_retry'))
 
 
 def exercise_from_attempt(attempt, index, word_key=None):
@@ -109,7 +117,7 @@ INTEREST_NEIGHBOUR_BONUS = 0.05  # word visually close (CV k-NN, same topic) to 
 INTEREST_CHECK_EVERY = 4         # ask "enjoying <topic>?" after every N practice answers
 INTEREST_LEARNING_RATE = 0.3     # online update step for in-practice like/dislike answers
 MASTERED_HORIZON_DAYS = 7.0      # 'mastered' needs the HGB recall predicted this many days ahead ...
-MASTERED_FUTURE_P = 0.80         # ... to stay at or above this level (plus >= 2 correct, last correct, Write + Listen passed)
+MASTERED_FUTURE_P = 0.80         # ... to stay at or above this level (plus Write + Listen each passed, last Write and last Listen answer correct)
 DUE_P = 0.70                     # predicted recall below the learning-zone target (0.70) means review is due
 DUE_DROP = 0.06                  # ... and so does a predicted drop of this much since the word was last answered
 CONFUSION_BONUS = 0.10           # utility bonus for a word the learner recently confused with another catalog word
@@ -121,7 +129,9 @@ WELCOME_BACK_DAYS = 0.5          # gap since the last answer that triggers the "
 TOPIC_UNLOCK_SHARE = 0.5         # share of a topic's words mastered before the next topic is suggested
 MODE_WINDOW = 4                  # last N answers per (word, mode) used for the per-mode skill estimate
 MODE_NEED_WEIGHT = 0.35          # utility bonus per unit gap between a word's modes (weak mode up, strong mode down)
-CORE_MODES = (TEXT, LISTEN)      # modes a word must pass separately before it counts as 'mastered'
+SPEAK_REST_DAYS = 3.0            # a word passed in Speak (first try, no hint) rests from the Speak slot this long ...
+SPEAK_PASS_PENALTY = 0.30        # ... through this utility penalty, so the Speak slot moves on to other words
+CORE_MODES = (TEXT, LISTEN)     # modes a word must pass separately before it counts as 'mastered'
 MODE_LABELS = {TEXT: 'Writing', LISTEN: 'Listening', SPEAK: 'Speaking', VISUAL: 'Visual'}
 
 
@@ -646,13 +656,25 @@ class TutorEngine:
             'neighbour': nb_part,
         }
 
+    def _feedback_word(self, feedback: dict) -> dict | None:
+        """The catalog word a feedback card is about. Looked up by id: 22 catalog ids are the Spanish word
+        without accents or ñ (leon for león), so the Spanish spelling alone does not find them. Older
+        feedback without an id falls back to matching the spelling."""
+        wid = feedback.get('word_id')
+        if wid in self._v2_words:
+            return self._v2_words[wid]
+        expected = feedback.get('expected')
+        if expected in self._v2_words:
+            return self._v2_words[expected]
+        return next((w for w in self.catalog['words'] if w['target_word'] == expected), None)
+
     def interest_check_due(self, state: dict) -> dict | None:
         """After every few practice answers, ask whether the learner enjoys the current word's topic."""
         session = state.get('session') or {}
         feedback = state.get('feedback')
         if session.get('kind') != 'practice' or state.get('stage') != 'feedback' or not feedback:
             return None
-        word = self._v2_words.get(feedback.get('expected')) or self.words.get(feedback.get('expected'))
+        word = self._feedback_word(feedback)
         if not word:
             return None
         answered = len(session.get('answers', []))
@@ -827,7 +849,7 @@ class TutorEngine:
         util['interest_detail'] = ib
         if mode_stats is None:
             mode_stats = self.word_mode_stats(state)
-        mn = self.mode_need(mode_stats.get(wid), mode)
+        mn = self.mode_need(mode_stats.get(wid), mode, day=self.effective_day(state))
         util['mode_need'] = mn['bonus']
         util['mode_detail'] = mn
         util['total'] = round(
@@ -876,7 +898,6 @@ class TutorEngine:
         state['intro_card'] = None
         session = state['session']
         position = session['position']
-        seen = {a['word_id'] for a in state['attempts']}
 
         if session['kind'] == 'diagnostic':
             item = session['plan'][position]
@@ -951,7 +972,14 @@ class TutorEngine:
         state['model_update_notice'] = None
 
         introduced = state.setdefault('introduced_words', [])
-        if session['kind'] == 'practice' and word['id'] not in seen and word['id'] not in introduced:
+        # A word the learner has never got right (even with help) and never seen on a card is taught first.
+        # That covers brand-new words and words only missed in the diagnostic: "I don't know" there does
+        # not mean the word was taught.
+        ever_right = any(
+            a['word_id'] == word['id'] and int(a.get('raw_correct', a['correct']))
+            for a in state['attempts']
+        )
+        if session['kind'] == 'practice' and not ever_right and word['id'] not in introduced:
             pending['intro_started_at'] = now_ts
             pending['question_started_at'] = None
             state['stage'] = 'intro'
@@ -1227,7 +1255,7 @@ class TutorEngine:
 
         session['answers'].append(attempt['id'])
         session['word_counts'][word['id']] = session['word_counts'].get(word['id'], 0) + 1
-        if not correct and not assisted_correct:
+        if not raw_correct:  # a hint-assisted answer or a Speak pass on a later try is not a miss
             session['wrong_counts'][word['id']] = session['wrong_counts'].get(word['id'], 0) + 1
         session['position'] += 1
         session['pending'] = None
@@ -1248,6 +1276,7 @@ class TutorEngine:
             'intro_duration_sec': attempt['intro_duration_sec'],
             'elapsed_seconds': elapsed_q,
             'submitted': submitted_label,
+            'word_id': word['id'],  # catalog id; differs from the Spanish spelling for accented words (leon / león)
             'expected': expected_es,
             'expected_with_article': f"{word.get('article', '')} {expected_es}".strip(),
             'english': word.get('english', ''),
@@ -1453,21 +1482,24 @@ class TutorEngine:
 
     @staticmethod
     def word_mode_stats(state: dict) -> dict:
-        """Per-word, per-mode answer record: {word_id: {mode: {n, correct, last, skill}}}.
+        """Per-word, per-mode answer record: {word_id: {mode: {n, correct, last, last_day, skill}}}.
 
         skill = Beta(1, 1)-smoothed accuracy over the last MODE_WINDOW unassisted answers in that mode,
         so one old slip does not dominate and an untried mode sits at the neutral 0.5.
+        Answers that were right only with help (a hint, or a Speak pass on a later try) are left out,
+        as in the recall-model history: they are neither clean evidence of recall nor a miss.
         Answers are weighted by evidence_weight(): right after a new word's intro card a correct answer
         counts 1/4 and a wrong one twice. `correct` is the weighted number of correct answers, so a
         correct answer right after the card cannot pass a mode on its own (0.25 < 1).
         """
-        raw: dict[str, dict[str, list[tuple[int, float]]]] = {}
+        raw: dict[str, dict[str, list[tuple[int, float, float]]]] = {}
         for a in state.get('attempts', []):
             fmt = a.get('format')
-            if fmt not in MODE_LABELS:
+            if fmt not in MODE_LABELS or is_helped_answer(a):
                 continue
-            ok = int(a.get('correct', 0)) == 1 and not a.get('assisted_correct')
-            raw.setdefault(a['word_id'], {}).setdefault(fmt, []).append((int(ok), evidence_weight(a)))
+            ok = int(a.get('correct', 0)) == 1
+            raw.setdefault(a['word_id'], {}).setdefault(fmt, []).append(
+                (int(ok), evidence_weight(a), float(a.get('day', 0.0))))
         out = {}
         for wid, modes in raw.items():
             out[wid] = {}
@@ -1475,16 +1507,17 @@ class TutorEngine:
                 recent = seq[-MODE_WINDOW:]
                 out[wid][fmt] = {
                     'n': len(seq),
-                    'correct': round(sum(c * w for c, w in seq), 4),
+                    'correct': round(sum(c * w for c, w, _ in seq), 4),
                     'last': seq[-1][0],
+                    'last_day': seq[-1][2],
                     'skill': round(
-                        (sum(c * w for c, w in recent) + 1.0) / (sum(w for _, w in recent) + 2.0), 4
+                        (sum(c * w for c, w, _ in recent) + 1.0) / (sum(w for _, w, _ in recent) + 2.0), 4
                     ),
                 }
         return out
 
     @staticmethod
-    def mode_need(word_stats: dict | None, mode: str) -> dict:
+    def mode_need(word_stats: dict | None, mode: str, day: float | None = None) -> dict:
         """How much this word needs practice in `mode` compared with its other modes.
 
         deficit = best other mode skill - this mode skill   (this mode is the weak one -> bonus)
@@ -1492,7 +1525,15 @@ class TutorEngine:
         Only the two core modes (Write, Listen) are compared: Speak may be skipped without a microphone
         and Visual is a 4-option choice (25 % by guessing), so neither is on the same scale.
         Only a core mode the learner has actually answered counts as "other"; an untried mode is 0.5.
+        Speak: the recall model never sees Speak answers, so without this a word passed in Speak would be
+        picked for the Speak slot again and again. A word whose last Speak answer was a clean pass rests
+        from Speak for SPEAK_REST_DAYS (penalty SPEAK_PASS_PENALTY); `day` is the current learner day.
         """
+        if mode == SPEAK and word_stats and day is not None:
+            sp = word_stats.get(SPEAK) or {}
+            if sp.get('last') == 1 and float(day) - float(sp.get('last_day', -1e9)) < SPEAK_REST_DAYS:
+                return {'bonus': -SPEAK_PASS_PENALTY, 'skill': sp.get('skill'), 'weakest': None,
+                        'strongest': None, 'speak_rest': True}
         if not word_stats or mode not in CORE_MODES:
             return {'bonus': 0.0, 'skill': None, 'weakest': None, 'strongest': None}
         skill = float(word_stats.get(mode, {}).get('skill', 0.5))
@@ -1533,13 +1574,15 @@ class TutorEngine:
                 sc = scores[w['id']]
                 p_now = float(sc['p_correct'])
                 p_future = float(future[w['id']]['p_correct'])
-                n_correct = sum(int(a['correct']) * evidence_weight(a) for a in hist)  # weighted (intro: 1/4)
+                # "Last answer correct" is judged on the core modes only (as `missing` already does per mode):
+                # a 4-option Visual guess or a skipped Speak prompt must not make or break 'mastered'.
+                core_last_ok = all(ws.get(m, {}).get('last') == 1 for m in CORE_MODES)
                 p_after = next((a.get('p_after') for a in reversed(hist) if a.get('p_after') is not None), None)
                 forgot = p_after is not None and (float(p_after) - p_now) >= DUE_DROP
                 if p_now < DUE_P or forgot:
                     status = 'due'
                 elif (
-                    n_correct >= 2 and int(hist[-1]['correct']) == 1
+                    core_last_ok
                     and p_future >= MASTERED_FUTURE_P
                     and not missing
                 ):
@@ -1700,7 +1743,19 @@ class TutorEngine:
             raise TutorError('Finish your active prompt before starting visual discrimination practice.')
         if state.get('visual_task'):
             return
-        errors = {a['word_id'] for a in state['attempts'] if not a['correct']}
+        # Only words the learner is missing *now*: the latest graded answer was a real miss (not a
+        # hint-assisted or second-try pass), and no correct pick in this extra task has followed it.
+        # ("Ever missed once" kept a long-known word coming back in every visual task.)
+        last_index: dict[str, int] = {}
+        for i, a in enumerate(state['attempts']):
+            last_index[a['word_id']] = i
+        errors = {
+            wid for wid, i in last_index.items()
+            if not int(state['attempts'][i].get('raw_correct', state['attempts'][i]['correct']))
+        }
+        for va in state.get('visual_attempts', []):
+            if va.get('correct') and va.get('attempt_count', 0) > last_index.get(va['word_id'], -1):
+                errors.discard(va['word_id'])
         candidates = [
             w for w in self.catalog['words']
             if w['id'] in errors and w['topic_id'] in state['topics']
@@ -1726,10 +1781,14 @@ class TutorEngine:
         if not task or task['id'] != task_id or choice not in task['options'] or task.get('answered'):
             raise TutorError('Please submit an option from the active visual task.')
         task.update(answered=True, correct=int(choice == task['word_id']))
-        state.setdefault('visual_attempts', []).append({**task, 'choice': choice})
-        queue = state.setdefault('visual_review_queue', [])
-        if task['word_id'] not in queue:
-            queue.append(task['word_id'])
+        state.setdefault('visual_attempts', []).append(
+            {**task, 'choice': choice, 'attempt_count': len(state.get('attempts', []))})
+        # Only a wrong pick sends the word to the review queue (+0.35 and the round's first review slot);
+        # a right pick is not a reason to ask the word again.
+        if not task['correct']:
+            queue = state.setdefault('visual_review_queue', [])
+            if task['word_id'] not in queue:
+                queue.append(task['word_id'])
 
     def progress(self, state: dict) -> dict:
         attempts = state.get('attempts', [])
@@ -1874,7 +1933,7 @@ class TutorEngine:
 
         feedback = copy.deepcopy(state['feedback'])
         if feedback:
-            word_obj = self._v2_words.get(feedback['expected']) or self.words.get(feedback['expected'])
+            word_obj = self._feedback_word(feedback)
             if word_obj:
                 feedback['audio'] = self.audio_url(word_obj['id'])
             if session['kind'] == 'diagnostic':
