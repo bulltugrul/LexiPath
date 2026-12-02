@@ -38,6 +38,8 @@ const appState = {
   recordedChunks: [],
   busy: false,
   chat: null,
+  board: null,
+  interestProfile: null,
 };
 
 function esc(value) {
@@ -322,7 +324,7 @@ function renderInterestChat() {
         ${chat.status ? `<p class="hint">${esc(chat.status)}</p>` : ''}
         ${done ? `
           <div class="action-row">
-            <button type="button" class="primary-button" id="chat-continue">Continue to topics${suggested.length ? ` (${suggested.length} suggested)` : ''}</button>
+            <button type="button" class="primary-button" id="chat-continue">Continue to pictures</button>
             <button type="button" class="secondary-button" id="chat-more">Tell me more</button>
           </div>` : `
           <form class="chat-input-row" id="chat-form">
@@ -331,7 +333,7 @@ function renderInterestChat() {
             <button type="button" class="secondary-button" id="chat-mic">${chat.recorder ? '■ Stop' : '🎤 Speak'}</button>
           </form>
           <p class="hint">Question ${asked} of ${analysis ? analysis.total_questions : 3} ·
-            <button type="button" class="link-button" id="chat-skip">Skip and choose topics myself</button></p>`}
+            <button type="button" class="link-button" id="chat-skip">Skip the chat</button></p>`}
       </section>
       <aside class="panel interest-panel" aria-label="Your interest profile">
         <h2 class="section-heading">Your interest profile</h2>
@@ -350,14 +352,8 @@ function renderInterestChat() {
   const input = document.getElementById('chat-input');
   if (input && !appState.busy) input.focus();
 
-  document.getElementById('chat-skip')?.addEventListener('click', () => {
-    appState.view = 'onboarding';
-    renderOnboarding();
-  });
-  document.getElementById('chat-continue')?.addEventListener('click', () => {
-    appState.view = 'onboarding';
-    renderOnboarding();
-  });
+  document.getElementById('chat-skip')?.addEventListener('click', openPictureBoard);
+  document.getElementById('chat-continue')?.addEventListener('click', openPictureBoard);
   document.getElementById('chat-more')?.addEventListener('click', () => {
     // Allow extra free-form messages after the scripted questions (server caps the total).
     chat.analysis = { ...chat.analysis, done: false };
@@ -412,8 +408,161 @@ function renderInterestChat() {
   });
 }
 
+/* -------------------------------------------------------------------------
+ * Picture board: visual interest signals (likes + dwell time, GMM attention)
+ * ------------------------------------------------------------------------- */
+
+function freshBoardState() {
+  return { items: [], signals: {}, hoverStart: {}, zoom: null, zoomStart: 0, loaded: false };
+}
+
+function boardSignal(id) {
+  const b = appState.board;
+  if (!b.signals[id]) b.signals[id] = { word_id: id, liked: false, dwell_ms: 0 };
+  return b.signals[id];
+}
+
+function boardSignalsList() {
+  const b = appState.board;
+  if (!b) return [];
+  return b.items.map((it) => b.signals[it.word_id]).filter(Boolean);
+}
+
+function stopBoardTimers() {
+  const b = appState.board;
+  if (!b) return;
+  const now = performance.now();
+  Object.entries(b.hoverStart).forEach(([id, t0]) => { boardSignal(id).dwell_ms += now - t0; });
+  b.hoverStart = {};
+  if (b.zoom) { boardSignal(b.zoom).dwell_ms += now - b.zoomStart; b.zoomStart = now; }
+}
+
+async function openPictureBoard() {
+  if (!appState.board) appState.board = freshBoardState();
+  appState.view = 'pictures';
+  if (!appState.board.loaded) {
+    try {
+      const res = await apiJson('/api/interest/visual-board');
+      appState.board.items = res.items;
+      appState.board.loaded = true;
+      res.items.forEach((it) => boardSignal(it.word_id));
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+  renderPictureBoard();
+}
+
+async function finishInterestOnboarding() {
+  stopBoardTimers();
+  try {
+    const res = await apiJson('/api/interest/profile', {
+      method: 'POST',
+      body: JSON.stringify({ messages: appState.chat?.messages || [], visual_signals: boardSignalsList() }),
+    });
+    appState.interestProfile = res;
+    if (res.suggested_topics.length) appState.selectedTopics = new Set(res.suggested_topics);
+  } catch (err) {
+    showError(err.message);
+  }
+  appState.view = 'onboarding';
+  renderOnboarding();
+}
+
+function renderPictureBoard() {
+  setSidebarStep('topics', []);
+  syncNavButtons();
+  const b = appState.board;
+  const screen = document.getElementById('screen');
+  const liked = b.items.filter((it) => b.signals[it.word_id]?.liked).length;
+  const cards = b.items.map((it) => {
+    const sig = b.signals[it.word_id] || {};
+    return `
+      <div class="board-card ${sig.liked ? 'liked' : ''}" data-word-id="${esc(it.word_id)}">
+        <button type="button" class="board-image" data-zoom="${esc(it.word_id)}" aria-label="Look closer at ${esc(it.caption)}">
+          <img src="${esc(it.image)}" alt="${esc(it.caption)}">
+        </button>
+        <div class="board-foot">
+          <span>${esc(it.caption)}</span>
+          <button type="button" class="like-button" data-like="${esc(it.word_id)}" aria-pressed="${sig.liked ? 'true' : 'false'}"
+            aria-label="${sig.liked ? 'Unlike' : 'Like'} ${esc(it.caption)}">${sig.liked ? '♥' : '♡'}</button>
+        </div>
+      </div>`;
+  }).join('');
+  const zoomItem = b.zoom ? b.items.find((it) => it.word_id === b.zoom) : null;
+
+  screen.innerHTML = `
+    <p class="eyebrow">Step 1 · Pictures that catch your eye</p>
+    <h1>Which pictures do you like?</h1>
+    <p class="lead">
+      Tap ♡ on the pictures you like and open any picture for a closer look. Your tutor also notes how long you look at each one:
+      a per-learner <code>Gaussian Mixture</code> on viewing time separates “glanced at” from “engaged with”, and this visual profile
+      is fused with your chat answers.
+    </p>
+    <div class="panel">
+      <div class="board-grid">${cards}</div>
+      <div class="action-row">
+        <button type="button" class="primary-button" id="board-continue">Continue to topics${liked ? ` (${liked} liked)` : ''}</button>
+        <button type="button" class="link-button" id="board-skip">Skip pictures</button>
+      </div>
+    </div>
+    ${zoomItem ? `
+      <div class="board-zoom" role="dialog" aria-label="${esc(zoomItem.caption)}">
+        <div class="board-zoom-card">
+          <img src="${esc(zoomItem.image)}" alt="${esc(zoomItem.caption)}">
+          <p>${esc(zoomItem.caption)}</p>
+          <div class="action-row">
+            <button type="button" class="primary-button" data-like="${esc(zoomItem.word_id)}">${b.signals[zoomItem.word_id]?.liked ? '♥ Liked' : '♡ Like'}</button>
+            <button type="button" class="secondary-button" id="zoom-close">Close</button>
+          </div>
+        </div>
+      </div>` : ''}`;
+
+  document.querySelectorAll('.board-card').forEach((card) => {
+    const id = card.getAttribute('data-word-id');
+    const start = () => { if (!b.hoverStart[id]) b.hoverStart[id] = performance.now(); };
+    const end = () => {
+      if (b.hoverStart[id]) { boardSignal(id).dwell_ms += performance.now() - b.hoverStart[id]; delete b.hoverStart[id]; }
+    };
+    card.addEventListener('mouseenter', start);
+    card.addEventListener('mouseleave', end);
+    card.addEventListener('focusin', start);
+    card.addEventListener('focusout', end);
+  });
+  document.querySelectorAll('[data-like]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      stopBoardTimers();
+      const sig = boardSignal(btn.getAttribute('data-like'));
+      sig.liked = !sig.liked;
+      renderPictureBoard();
+    });
+  });
+  document.querySelectorAll('[data-zoom]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      stopBoardTimers();
+      b.zoom = btn.getAttribute('data-zoom');
+      b.zoomStart = performance.now();
+      renderPictureBoard();
+    });
+  });
+  document.getElementById('zoom-close')?.addEventListener('click', () => {
+    stopBoardTimers();
+    b.zoom = null;
+    renderPictureBoard();
+  });
+  document.getElementById('board-continue').addEventListener('click', finishInterestOnboarding);
+  document.getElementById('board-skip').addEventListener('click', () => {
+    stopBoardTimers();
+    Object.values(b.signals).forEach((s) => { s.liked = false; s.dwell_ms = 0; });
+    finishInterestOnboarding();
+  });
+}
+
 function openNewLearnerFlow() {
   appState.chat = freshChatState();
+  appState.board = null;
+  appState.interestProfile = null;
   appState.view = 'chat';
   renderInterestChat();
   startInterestChat();
@@ -448,12 +597,14 @@ function renderOnboarding() {
       <button type="button" class="secondary-button" id="resume-btn">Open Learner</button>
     </div>` : '';
 
-  const suggestedFromChat = appState.chat?.analysis?.suggested_topics || [];
-  const chatBanner = appState.chat?.messages?.length ? `
+  const fused = appState.interestProfile;
+  const suggestedFromChat = fused?.suggested_topics || [];
+  const usedModalities = (fused?.modalities || []).map((m) => (m === 'visual' ? 'the pictures you liked' : 'our chat')).join(' and ');
+  const chatBanner = fused?.modalities?.length ? `
     <div class="hint-banner chat-banner">
       <span>${suggestedFromChat.length
-        ? `Suggested from our chat: <strong>${suggestedFromChat.map((t) => esc(topicTitle(t))).join(', ')}</strong>. They are pre-selected; change anything you like.`
-        : 'Our chat did not show a clear favourite, so please pick the topics you like.'}</span>
+        ? `Suggested from ${esc(usedModalities)}: <strong>${suggestedFromChat.map((t) => esc(topicTitle(t))).join(', ')}</strong>. They are pre-selected; change anything you like.`
+        : 'I could not spot a clear favourite yet, so please pick the topics you like.'}</span>
       <button type="button" class="link-button" id="back-to-chat">Back to chat</button>
     </div>` : `
     <div class="hint-banner chat-banner">
@@ -517,6 +668,7 @@ function renderOnboarding() {
           name: document.getElementById('learner-name').value || 'Learner',
           topics: Array.from(appState.selectedTopics),
           interest_chat: appState.chat?.messages || [],
+          visual_signals: boardSignalsList().map((x) => ({ ...x, dwell_ms: Math.round(x.dwell_ms) })),
         }),
       });
       localStorage.setItem(STORAGE_KEY, payload.learner.id);
@@ -1354,6 +1506,7 @@ async function boot() {
     appState.view = appState.data ? 'tutor' : (appState.chat?.started ? 'chat' : 'onboarding');
     if (appState.data) renderTutor();
     else if (appState.view === 'chat') renderInterestChat();
+    else if (appState.view === 'pictures') renderPictureBoard();
     else renderOnboarding();
   });
   document.getElementById('new-button').addEventListener('click', () => {

@@ -92,7 +92,7 @@ class TestInterestChatFlow(unittest.TestCase):
         self.assertEqual(len(res['turns']), 3)
         for topic in ('food', 'travel_objects', 'animals'):
             self.assertIn(topic, res['suggested_topics'])
-        self.assertIn('pre-selected', res['tutor_reply'])
+        self.assertIn('pictures', res['tutor_reply'])
 
     def test_learner_stores_interest_profile_and_payload_exposes_it(self):
         msgs = [{'text': 'I spend weekends with my grandparents', 'source': 'voice'}]
@@ -138,3 +138,66 @@ class TestInterestChatFlow(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestVisualInterest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TemporaryDirectory(dir=ROOT / 'tmp')
+        cls.app = create_app(_Path(cls.tmp.name) / 'visual.sqlite3')
+        cls.client = cls.app.test_client()
+        cls.engine: TutorEngine = cls.app.extensions['tutor_engine']
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_board_has_two_pictures_per_topic_and_hides_topic_labels(self):
+        items = self.client.get('/api/interest/visual-board').get_json()['items']
+        self.assertEqual(len(items), 12)
+        topics = [self.engine.words[i['word_id']]['topic_id'] for i in items]
+        self.assertEqual({t: topics.count(t) for t in set(topics)}, {t: 2 for t in TOPICS})
+        self.assertTrue(all(set(i) == {'word_id', 'image', 'caption'} for i in items))
+
+    def test_gmm_separates_glanced_from_engaged_pictures(self):
+        from visual_interest import engagement_labels
+        flags, info = engagement_labels([300, 250, 400, 350, 4200, 5000, 280, 3900])
+        self.assertEqual(info['method'], 'gmm_2_log_dwell')
+        self.assertEqual(flags, [False, False, False, False, True, True, False, True])
+        flags, info = engagement_labels([3000, 3000, 3000, 3000])  # no spread -> fixed rule
+        self.assertEqual(info['method'], 'fixed_threshold')
+        self.assertTrue(all(flags))
+
+    def test_likes_drive_visual_profile_and_fusion_suggests_topic(self):
+        board = self.engine.visual_board
+        animals = [w for w in board if self.engine.words[w]['topic_id'] == 'animals']
+        signals = [{'word_id': w, 'liked': w in animals, 'dwell_ms': 300} for w in board]
+        res = self.client.post('/api/interest/profile', json={'messages': [], 'visual_signals': signals}).get_json()
+        self.assertEqual(res['modalities'], ['visual'])
+        self.assertEqual(res['visual']['profile']['animals'], 1.0)
+        self.assertIn('animals', res['suggested_topics'])
+        self.assertEqual(sorted(res['visual']['favourite_words']), sorted(animals))
+
+    def test_chat_and_pictures_are_fused_and_stored(self):
+        board = self.engine.visual_board
+        clothing = [w for w in board if self.engine.words[w]['topic_id'] == 'clothing'][0]
+        signals = [{'word_id': clothing, 'liked': True, 'dwell_ms': 1200}, {'word_id': 'not-a-word', 'liked': True}]
+        msgs = [{'text': 'I love cooking', 'source': 'text'}]
+        res = self.client.post(
+            '/api/learners',
+            json={'name': 'Both', 'topics': ['food'], 'interest_chat': msgs, 'visual_signals': signals},
+        )
+        self.assertEqual(res.status_code, 201)
+        payload = res.get_json()
+        self.assertEqual(payload['learner']['interest']['modalities'], ['text_voice', 'visual'])
+        state = self.app.extensions['tutor_store'].get(payload['learner']['id'])
+        interest = state['interest']
+        self.assertEqual(interest['favourite_words'], [clothing])      # unknown picture ignored
+        self.assertGreater(interest['profile']['clothing'], interest['chat_profile']['clothing'])
+        self.assertGreaterEqual(interest['profile']['food'], interest['chat_profile']['food'])
+
+    def test_bad_visual_payload_is_rejected(self):
+        res = self.client.post('/api/interest/profile', json={'visual_signals': 'oops'})
+        self.assertEqual(res.status_code, 400)
+        weird = self.engine.analyze_visual_interest([{'word_id': self.engine.visual_board[0], 'dwell_ms': 'nan'}])
+        self.assertEqual(weird['pictures'][0]['dwell_ms'], 0.0)
