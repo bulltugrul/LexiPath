@@ -36,7 +36,7 @@ from kademe2_models import (
     mine_apriori_co_error_rules,
     predict_committee,
 )
-from profiles import select_target
+from base_profile import select_target
 from temporal_features import (
     DEFAULT_DATASET_DIR,
     TemporalHistory,

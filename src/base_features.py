@@ -1,4 +1,7 @@
-"""Cevaptan önce bilinen geçmişi model girdilerine dönüştürür."""
+"""Taban özellikler: cevaptan önce bilinen geçmişi 6 sayısal + 2 kategorik model girdisine dönüştürür.
+
+v2'nin 39 alanlı özellik seti (temporal_features.py) bu taban üzerine kurulur.
+"""
 from collections import defaultdict
 from dataclasses import dataclass, field
 

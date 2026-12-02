@@ -3,7 +3,7 @@
 **Branch**: `kademe-1`  
 **Language Pair**: English → Spanish (`100` everyday target words across `6` topics, English UI)  
 **Benchmark Dataset**: Duolingo SLAM `es_en` — `slam_es_en_500` (`500` real learners, official temporal split preserved, zero synthetic training data)  
-**Provenance Gate**: Single-shot blind `TEST` evaluation (`no_retraining_after_test = true`), frozen Midterm v1 `.joblib` & `src/pilot.py` bit-for-bit untouched.
+**Provenance Gate**: Single-shot blind `TEST` evaluation (`no_retraining_after_test = true`), frozen Midterm v1 `.joblib` bit-for-bit untouched.
 
 ---
 
@@ -65,5 +65,5 @@ Evaluated on `1,901` deduplicated `TRAIN` 6D Empirical-Bayes shrunk behavioral s
 
 - **Audio & Offline Speech (`FR-09`, `MLR-06`)**: `100` Spanish `16 kHz` mono `.wav` pronunciations (`es-ES-ElviraNeural`) + local `faster-whisper tiny` (`int8`, `language="es"`) + `13`-coeff CMVN `MFCC-DTW` `SpeechScorer` exposed via `POST /api/learners/<id>/speak` (`6 MB` upload limit).
 - **Illustrations & CV Vision (`FR-10`, `MLR-07`)**: `100` text-free `.svg` illustrations + `359`-dim HSV/HOG/Spatial-RGB/Hu descriptor matrix (`vision_embeddings_100.joblib`) driving Cosine k-NN `Visual Distractor` generation in both Practice Visual prompts and post-round Visual Practice (`+0.35` priority queue).
-- **Adaptive Policy & Variant B English UI (`FR-01..08`, `FR-11`, `FR-12`)**: `src/adaptive_policy.py`, `src/tutor_engine.py`, `src/app_server.py`, and English Variant B (`Radar Analitik`) frontend (`web/index.html`, `web/static/app.js`, `web/static/style.css`) deliver 4-modality rounds, first-encounter `Introduction Card`s, Spanish accent/Levenshtein typo coaching, SVG Learning Zone gauge + Half-Life + 6-axis Radar, isolated `Demo Time Simulation`, and embedded 5-diagram `"How It Works"` gallery (`outputs/v2_diagrams/01..05.{svg,png}`).
-- **Verification**: Full repository suite passes **`73/73` (`test_*.py`)** + `node --check web/static/app.js`, with `src/pilot.py`, all `29` legacy Pilot tests, and frozen Midterm artifacts untouched (`frozen_v1_unchanged = true`, `frozen_v2_unchanged = true`).
+- **Adaptive Policy & Variant B English UI (`FR-01..08`, `FR-11`, `FR-12`)**: `src/adaptive_policy.py`, `src/tutor_engine.py`, `src/app_server.py`, and English Variant B (`Radar Analitik`) frontend (`web/index.html`, `web/static/app.js`, `web/static/style.css`) deliver 4-modality rounds, first-encounter `Introduction Card`s, Spanish accent/Levenshtein typo coaching, SVG Learning Zone gauge + Half-Life + 6-axis Radar, isolated `Demo Time Simulation`, and embedded 6-diagram `"How It Works"` gallery (`outputs/v2_diagrams/01..05.{svg,png}`).
+- **Verification**: The repository `unittest` suite (`src/test_*.py`) + `node --check web/static/app.js`; frozen Midterm artifacts unchanged (`frozen_v1_unchanged = true`, `frozen_v2_unchanged = true`). The v1 `/pilot` module was later removed from the v2 tree and lives only in tag `v1-midterm`.

@@ -2,7 +2,7 @@
 
 **English-to-Spanish (`EN -> ES`)** uyarlamalı dil öğrenme ve veri madenciliği sistemi: **`100` İspanyolca kelime (`6` konu)**, **`4` modalite** (`Write`, `Listen`, `Speak`, `Visual`), **`500` gerçek Duolingo SLAM `es_en` öğrencisi** üzerinde sıfırdan eğitilmiş/çıkarılmış çok görevli ML & Veri Madenciliği çekirdeği ve yerel **`faster-whisper tiny` + `MFCC-DTW` + `359-D CV k-NN`** algı katmanı.
 
-> Not: Eski v1 (`TR -> EN`, `LR12` + 48 kelime + `/pilot`) ara sınav geçmişi git dallarında (`main`, `kademe-1`) salt-okunur korunmaktadır; bu çalışma ağacı sadeleştirilmiş LexiPath v2 (`EN -> ES`) sürümüdür.
+> Not: Eski v1 (`TR -> EN`, `LR12` + 48 kelime + `/pilot`) ara sınav sürümü yalnız `v1-midterm` git etiketinde korunur; bu çalışma ağacı LexiPath v2 (`EN -> ES`) sürümüdür.
 
 ---
 

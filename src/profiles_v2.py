@@ -14,7 +14,7 @@ from typing import Iterable
 
 import numpy as np
 
-from profiles import select_target
+from base_profile import select_target
 from temporal_features import read_slam_exercises
 
 PROFILE_DIMS = [

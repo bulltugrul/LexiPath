@@ -1084,7 +1084,7 @@ async function openHowItWorks() {
         Multi-task adaptive tutoring trained strictly on real Duolingo SLAM Spanish learners (<code>slam_es_en_500</code>).
       </p>
       <div class="how-metrics-grid">
-        <div class="metric-tile"><small>Winner Log-Loss (DEV)</small><strong>${hgbDev.log_loss.toFixed(4)}</strong><small>vs v1 LR12: ${lrDev.log_loss.toFixed(4)} · Batch-100: ${hgbLat.toFixed(2)} ms</small></div>
+        <div class="metric-tile"><small>Winner Log-Loss (DEV)</small><strong>${hgbDev.log_loss.toFixed(4)}</strong><small>vs LR12 baseline: ${lrDev.log_loss.toFixed(4)} · Batch-100: ${hgbLat.toFixed(2)} ms</small></div>
         <div class="metric-tile"><small>Exercise RT Proxy Regressor</small><strong>ρ = ${Number(cogDev.spearman_r || 0).toFixed(3)}</strong><small>${esc(k2.cognitive_load?.winner || 'hist_gbdt_reg')} · MAE ${Number(cogDev.mae_seconds || 0).toFixed(2)}s</small></div>
         <div class="metric-tile"><small>4-Model Committee Spread</small><strong>${Number(comSum.batch100_median_ms || 0).toFixed(1)} ms</strong><small>Disagreement vs Err ρ = ${Number(comSum.spearman_std_vs_error || 0).toFixed(3)}</small></div>
         <div class="metric-tile"><small>Apriori &amp; Cold-Start Reg</small><strong>${apr.total_rules || 0} rules</strong><small>Ling. Diff. MAE ${Number(lingCv.mae || 0).toFixed(3)} (ρ=${Number(lingCv.spearman_r || 0).toFixed(2)})</small></div>

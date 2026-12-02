@@ -1,4 +1,7 @@
-"""Tamamlanmış alıştırmalardan iki boyutlu, geçici öğrenci profili hazırlar."""
+"""Profil hedef seçimi (select_target) ve iki boyutlu taban profil.
+
+v2'nin 6 boyutlu profili (profiles_v2.py) select_target'ı buradan alır.
+"""
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 import json

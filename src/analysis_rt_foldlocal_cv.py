@@ -15,7 +15,7 @@ from sklearn.model_selection import GroupKFold
 
 from adaptive_policy import TEXT, compute_word_utility
 from kademe2_models import COG_FEATURES, cognitive_feature_row, get_co_error_recommendations
-from profiles import select_target
+from base_profile import select_target
 from temporal_features import (
     DEFAULT_DATASET_DIR,
     ReferenceDifficultyLookup,
