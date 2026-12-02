@@ -193,6 +193,17 @@ class TestProfilesAndUnsupervisedV2(unittest.TestCase):
         self.assertTrue(math.isfinite(scored['pca_2d']['pc1']))
         self.assertTrue(math.isfinite(scored['anomaly']['score']))
 
+        # v2.1 production bundle used by the tutor: own K-Means space, 3 ordered groups
+        unsup21 = joblib.load(V2_DIR / 'unsupervised_v2_1.joblib')
+        self.assertIsNotNone(unsup21.get('kmeans_space'))
+        self.assertEqual([g['number'] for g in unsup21['groups']], [1, 2, 3])
+        scored21 = score_unsupervised_profile(hist, unsup21)
+        self.assertIn(scored21['group']['number'], (1, 2, 3))
+        self.assertAlmostEqual(sum(g['probability'] for g in scored21['soft_groups']), 1.0, places=5)
+        report21 = json.loads((V2_DIR / 'unsupervised_v2_1.json').read_text(encoding='utf-8'))
+        self.assertGreater(report21['silhouette_kmeans_space'], 0.30)
+        self.assertGreater(report21['seed_ari_mean_20'], 0.95)
+
 
 # ---- blind_test_verification ----
 

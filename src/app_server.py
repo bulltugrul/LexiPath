@@ -271,6 +271,7 @@ def create_app(db_path=None):
     def system():
         sup_bench = json.loads((ROOT / 'outputs/v2_models/supervised_benchmark_v2.json').read_text(encoding='utf-8'))
         uns_bench = json.loads((ROOT / 'outputs/v2_models/unsupervised_benchmark_v2.json').read_text(encoding='utf-8'))
+        uns_v21 = json.loads((ROOT / 'outputs/v2_models/unsupervised_v2_1.json').read_text(encoding='utf-8'))
         cog_bench = json.loads((ROOT / 'outputs/v2_models/cognitive_load_benchmark_v2.json').read_text(encoding='utf-8'))
         ling_bench = json.loads((ROOT / 'outputs/v2_models/linguistic_difficulty_benchmark_v2.json').read_text(encoding='utf-8'))
         apr_data = json.loads((ROOT / 'outputs/v2_models/apriori_co_error_rules_v2.json').read_text(encoding='utf-8'))
@@ -293,7 +294,7 @@ def create_app(db_path=None):
                     'HistGradientBoostingRegressor (Exercise Response-Time Proxy regression on 93,458 SLAM RT rows)',
                     'ElasticNet Regressor (cold-start Spanish orthographic/phonotactic difficulty across 785 TRAIN words)',
                     'Apriori Co-Error Association Rules (566 directional rules mined from 500 TRAIN error baskets)',
-                    'K-Means (k=3), GMM (full cov), PCA (6D), Isolation Forest (outliers) on SLAM 6D snapshots',
+                    'K-Means (k=3, RobustScaler + PCA-3, snapshots with >= 36 answers), GMM (full cov), PCA (6D), Isolation Forest (outliers) on SLAM 6D snapshots',
                 ],
                 'local_signal_and_vision_pipelines': [
                     '359-D HSV+HOG+RGB+Hu Visual Descriptors + Cosine k-NN (computed on 100 local Spanish SVGs, non-SLAM)',
@@ -333,8 +334,14 @@ def create_app(db_path=None):
             'unsupervised_summary': {
                 'snapshots': uns_bench['snapshot_summary']['total_snapshots'],
                 'selected_k': uns_bench['selected_k'],
-                'groups': [{'number': g['number'], 'title': g['title'], 'share': g['snapshot_share']} for g in uns_bench['groups']],
+                'groups': [{'number': g['number'], 'title': g['title'], 'share': g['snapshot_share']} for g in uns_v21['groups']],
                 'pca_cum2d': uns_bench['methods']['pca']['cumulative_variance_2d'],
+                'production_version': uns_v21['version'],
+                'kmeans_space': uns_v21['space'],
+                'kmeans_training_snapshots': uns_v21['kmeans_training_snapshots'],
+                'silhouette': uns_v21['silhouette_kmeans_space'],
+                'silhouette_std6': uns_v21['silhouette_std6'],
+                'silhouette_v2': uns_v21['v2_silhouette_for_reference'],
             },
             'kademe2_summary': {
                 'cognitive_load': {

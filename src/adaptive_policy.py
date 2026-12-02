@@ -190,38 +190,69 @@ def _interleave(count_a: int, label_a: str, count_b: int, label_b: str) -> list[
     return out
 
 
-def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = False) -> dict:
-    """Compute confidence-blended 6-slot multimodal Practice Round composition."""
-    conf = float(profile.get('confidence', 0.0))
-    shrunk = profile['shrunk']
-    group_info = profile.get('group') or {}
-    c_group = group_info.get('center_original') or priors
+def _modality_score(v: dict, priors: dict) -> float:
+    """Listening strength minus Writing strength, each measured against the population prior.
 
-    v = {
-        dim: (1.0 - 0.5 * conf) * float(c_group[dim]) + (0.5 * conf) * float(shrunk[dim])
-        for dim in priors
-    }
+    Positive -> listening is relatively stronger, so Writing needs more practice.
+    Centering on the priors removes the built-in difficulty gap between the two
+    SLAM exercise types (listening items are easier on average).
+    """
+    return (
+        (float(v['listen_accuracy']) - float(priors['listen_accuracy']))
+        - (float(v['text_accuracy']) - float(priors['text_accuracy']))
+    )
 
-    # Dynamic Text vs Listen across 4 core slots (+ 1 Speak + 1 Visual = 6 total)
-    p_text_raw = _sigmoid(6.0 * (v['listen_accuracy'] - v['text_accuracy']))
-    p_text = (1.0 - conf) * 0.5 + conf * p_text_raw
-    n_text = max(1, min(3, int(round(4.0 * p_text))))
-    n_listen = 4 - n_text
-    n_speak = 1
-    n_visual = 1
 
-    # Population-prior-centered dynamic Review vs New across all 6 slots
+def _review_score(v: dict, priors: dict) -> tuple[float, float, float]:
+    """Review need: readiness gap below the population prior + extra benefit from repetition."""
     ready_v = 0.45 * v['temporal_retention'] + 0.35 * v['hard_word_accuracy'] + 0.20 * v['session_stability']
     ready_mu = (
         0.45 * float(priors['temporal_retention'])
         + 0.35 * float(priors['hard_word_accuracy'])
         + 0.20 * float(priors['session_stability'])
     )
-    s_rev = (ready_mu - ready_v) + 0.35 * max(0.0, v['repeat_improvement'] - float(priors['repeat_improvement']))
-    p_rev_raw = _sigmoid(12.0 * s_rev)
-    p_rev = (1.0 - conf) * 0.5 + conf * p_rev_raw
+    score = (ready_mu - ready_v) + 0.35 * max(0.0, v['repeat_improvement'] - float(priors['repeat_improvement']))
+    return score, ready_v, ready_mu
+
+
+PLAN_GAIN = 12.0
+
+
+def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = False) -> dict:
+    """Compute the 6-slot multimodal Practice Round with one group/learner blending rule.
+
+    Both decisions (Writing vs Listening, Review vs New) use the same principle:
+        p = (1 - confidence) * p_from_group_center + confidence * p_from_own_profile
+    With little evidence the learner's K-Means group decides; as answers
+    accumulate the learner's own profile takes over.
+    """
+    conf = max(0.0, min(1.0, float(profile.get('confidence', 0.0))))
+    shrunk = profile['shrunk']
+    group_info = profile.get('group') or {}
+    c_group = group_info.get('center_original') or priors
+    own = {dim: float(shrunk[dim]) for dim in priors}
+    grp = {dim: float(c_group[dim]) for dim in priors}
+    w_group = 1.0 - conf
+
+    # Writing vs Listening across the 4 core slots (+ 1 Speak + 1 Visual = 6 total)
+    p_text_group = _sigmoid(PLAN_GAIN * _modality_score(grp, priors))
+    p_text_own = _sigmoid(PLAN_GAIN * _modality_score(own, priors))
+    p_text = w_group * p_text_group + conf * p_text_own
+    n_text = max(1, min(3, int(round(4.0 * p_text))))
+    n_listen = 4 - n_text
+    n_speak = 1
+    n_visual = 1
+
+    # Review vs New across all 6 slots
+    s_rev_group, ready_group, ready_mu = _review_score(grp, priors)
+    s_rev_own, ready_own, _ = _review_score(own, priors)
+    p_rev = w_group * _sigmoid(PLAN_GAIN * s_rev_group) + conf * _sigmoid(PLAN_GAIN * s_rev_own)
     n_review = max(1, min(5, int(round(6.0 * p_rev))))
     n_new = 6 - n_review
+
+    # Values used only for the explanation text (same blend as the decisions)
+    v = {dim: w_group * grp[dim] + conf * own[dim] for dim in priors}
+    ready_v = w_group * ready_group + conf * ready_own
 
     # Interleave core Text & Listen formats into indices [0, 1, 3, 5]; place Speak at 2 and Visual at 4
     core_formats = _interleave(n_text, TEXT, n_listen, LISTEN)
@@ -244,10 +275,12 @@ def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = Fal
     ]
 
     mod_driver = (
-        f"Listening ({v['listen_accuracy']*100:.0f}%) trails Writing ({v['text_accuracy']*100:.0f}%), adding extra Listening focus"
+        f"Listening ({v['listen_accuracy']*100:.0f}% vs typical {float(priors['listen_accuracy'])*100:.0f}%) trails "
+        f"Writing ({v['text_accuracy']*100:.0f}% vs typical {float(priors['text_accuracy'])*100:.0f}%), adding extra Listening focus"
         if n_listen > n_text
         else (
-            f"Writing ({v['text_accuracy']*100:.0f}%) trails Listening ({v['listen_accuracy']*100:.0f}%), adding extra Writing focus"
+            f"Writing ({v['text_accuracy']*100:.0f}% vs typical {float(priors['text_accuracy'])*100:.0f}%) trails "
+            f"Listening ({v['listen_accuracy']*100:.0f}% vs typical {float(priors['listen_accuracy'])*100:.0f}%), adding extra Writing focus"
             if n_text > n_listen
             else 'Writing and Listening are balanced'
         )
@@ -262,7 +295,8 @@ def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = Fal
         )
     )
     rationale = (
-        f"Profile Confidence {conf*100:.0f}% (Provisional Group: {group_info.get('title', 'Unassigned')}): "
+        f"Profile Confidence {conf*100:.0f}% (Provisional Group: {group_info.get('title', 'Unassigned')}; "
+        f"plan weight {w_group*100:.0f}% group / {conf*100:.0f}% your own answers): "
         f"{mod_driver}; {rev_driver}. Includes 1 Speak and 1 Visual card."
     )
 
@@ -275,6 +309,11 @@ def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = Fal
         'new': n_new,
         'p_text': round(p_text, 4),
         'p_review': round(p_rev, 4),
+        'group_weight': round(w_group, 4),
+        'p_text_group': round(p_text_group, 4),
+        'p_text_own': round(p_text_own, 4),
+        'p_review_group': round(_sigmoid(PLAN_GAIN * s_rev_group), 4),
+        'p_review_own': round(_sigmoid(PLAN_GAIN * s_rev_own), 4),
         'confidence': round(conf, 4),
         'readiness': round(ready_v, 4),
         'readiness_prior': round(ready_mu, 4),

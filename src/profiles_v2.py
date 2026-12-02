@@ -279,13 +279,15 @@ def score_unsupervised_profile(history: ProfileHistoryV2, bundle: dict) -> dict:
     scaled = bundle['scaler'].transform(vec)
 
     kmeans = bundle['kmeans']
-    raw_cluster = int(kmeans.predict(scaled)[0])
+    # v2.1 bundles cluster in their own space (RobustScaler -> PCA-3); v2 clusters on `scaled`
+    km_space = bundle['kmeans_space'].transform(vec) if bundle.get('kmeans_space') is not None else scaled
+    raw_cluster = int(kmeans.predict(km_space)[0])
     raw_to_disp = bundle['raw_to_display_group']
     disp_group = int(raw_to_disp[raw_cluster])
     group_meta = next(g for g in bundle['groups'] if g['number'] == disp_group)
 
     centers_scaled = kmeans.cluster_centers_
-    dists = np.linalg.norm(centers_scaled - scaled[0], axis=1)
+    dists = np.linalg.norm(centers_scaled - km_space[0], axis=1)
 
     gmm = bundle['gmm']
     gmm_raw_probs = gmm.predict_proba(scaled)[0]
