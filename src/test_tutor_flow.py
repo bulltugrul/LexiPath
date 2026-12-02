@@ -423,6 +423,19 @@ class TestAdaptivePolicyAndMultimodalITS(unittest.TestCase):
         self.assertEqual(plan['slots'][0]['category'], 'review')
         self.assertIn('Provisional Group', plan['rationale'])
 
+        # One blending rule for both decisions: group decides at confidence 0, own profile at confidence 1
+        weak_group = {**priors, 'text_accuracy': 0.64, 'listen_accuracy': 0.52, 'temporal_retention': 0.70,
+                      'hard_word_accuracy': 0.47, 'session_stability': 0.60}
+        own_strong = {**priors, 'text_accuracy': 0.95, 'temporal_retention': 0.95, 'hard_word_accuracy': 0.90}
+        cold = compute_round_plan({'confidence': 0.0, 'shrunk': own_strong, 'group': {'center_original': weak_group}}, priors)
+        warm = compute_round_plan({'confidence': 1.0, 'shrunk': own_strong, 'group': {'center_original': weak_group}}, priors)
+        self.assertGreater(cold['listen'], cold['text'])
+        self.assertGreater(cold['review'], cold['new'])
+        self.assertGreaterEqual(warm['listen'], warm['text'])
+        self.assertLess(warm['review'], warm['new'])
+        self.assertEqual(cold['group_weight'], 1.0)
+        self.assertEqual(warm['group_weight'], 0.0)
+
         # Utility checks
         u_new = compute_word_utility(0.70, 'new', None)
         u_rev_hard = compute_word_utility(0.65, 'review', 7.0, 2.0, in_visual_queue=True)

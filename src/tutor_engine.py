@@ -126,7 +126,7 @@ class TutorEngine:
         self.hlr_model = sup_bundle['hlr_model']
         self.difficulty_lookup = sup_bundle['difficulty_lookup']
         self.hard_words = set(sup_bundle['hard_words'])
-        self.unsupervised_bundle = joblib.load(ROOT / 'outputs/v2_models/unsupervised_v2.joblib')
+        self.unsupervised_bundle = joblib.load(ROOT / 'outputs/v2_models/unsupervised_v2_1.joblib')
         self.vision_bundle = joblib.load(ROOT / 'outputs/v2_models/vision_embeddings_100.joblib')
         self.cognitive_bundle = joblib.load(ROOT / 'outputs/v2_models/cognitive_load_v2.joblib')
         self.linguistic_bundle = joblib.load(ROOT / 'outputs/v2_models/linguistic_difficulty_v2.joblib')
