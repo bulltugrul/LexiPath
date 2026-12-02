@@ -881,7 +881,14 @@ function renderTimeWarpBar(data) {
     </div>`;
 }
 
-function renderHintAndSupportControls(q) {
+function renderHintAndSupportControls(q, noHints = false) {
+  // The starting test measures the unassisted level, so it has no hint button (the server refuses it too).
+  if (noHints) {
+    return `
+    <div class="support-actions">
+      <button type="button" class="secondary-button" id="dont-know-btn">I don't know</button>
+    </div>`;
+  }
   const hint = q.hint || { level: 0, max_level: 2, items: [] };
   const items = hint.items || [];
   const maxed = hint.level >= hint.max_level;
@@ -997,7 +1004,7 @@ function renderQuestionCard(data) {
         ${simOffset > 0 ? '<span class="badge sim">Simulated Clock Active</span>' : ''}
       </div>
       ${interactionHtml}
-      ${renderHintAndSupportControls(q)}
+      ${renderHintAndSupportControls(q, data.session.kind === 'diagnostic')}
       ${renderPredictionBox(q)}
     </div>`;
 }

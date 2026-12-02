@@ -159,13 +159,44 @@ class TestUXPedagogyUpgrades(unittest.TestCase):
             resp = self.client.post(f'/api/learners/{lid}/next').get_json()
         return lid, resp
 
+    def _practice_question(self, lid, resp, mode):
+        """Answer practice prompts (correctly) until one in `mode` is open; return its payload."""
+        for _ in range(40):
+            if resp['stage'] == 'summary':
+                resp = self.client.post(f'/api/learners/{lid}/round').get_json()
+            if resp['stage'] == 'intro':
+                resp = self.client.post(
+                    f'/api/learners/{lid}/intro-done', json={'question_id': resp['intro_card']['question_id']},
+                ).get_json()
+            if resp['stage'] == 'feedback':
+                resp = self.client.post(f'/api/learners/{lid}/next').get_json()
+                continue
+            q = resp['question']
+            if q['mode'] == mode:
+                return resp
+            if q['mode'] in (TEXT, LISTEN):
+                wid = self.store.get(lid)['session']['pending']['word_id']
+                body = {'question_id': q['id'], 'answer': self.engine.words[wid]['target_word']}
+            else:
+                body = {'question_id': q['id'], 'dont_know': True}
+            resp = self.client.post(f'/api/learners/{lid}/answer', json=body).get_json()
+        self.fail(f'No {mode} prompt reached')
+
     def test_hints_never_leak_early_and_dont_know_works_on_text_and_listen(self):
         resp = self.client.post('/api/learners', json={'name': 'Hint Learner', 'topics': ['animals', 'food']}).get_json()
         lid = resp['learner']['id']
 
-        # Slot 0 is reverse_translate: no pre-opened letter hint
+        # The starting test measures the unassisted level: no hints there
+        q0 = resp['question']
+        refused = self.client.post(f'/api/learners/{lid}/hint', json={'question_id': q0['id']})
+        self.assertGreaterEqual(refused.status_code, 400)
+        self.assertEqual(self.store.get(lid)['session']['pending']['hint_level'], 0)
+
+        lid, resp = self._finish_diagnostic(name='Hint Learner 2', topics=('animals', 'food'))
+        resp = self._practice_question(lid, resp, TEXT)
+
+        # A Writing prompt has no pre-opened letter hint
         q = resp['question']
-        self.assertEqual(q['mode'], TEXT)
         self.assertIsNone(q['letter_hint'])
         self.assertEqual(q['hint']['level'], 0)
         self.assertEqual(q['hint']['max_level'], 2)
@@ -181,6 +212,7 @@ class TestUXPedagogyUpgrades(unittest.TestCase):
         self.assertEqual(len(h2['question']['hint']['items']), 2)
 
         # Answering correctly AFTER hints logs separate assisted practice (does not pollute SLAM miss count)
+        before_count = self.engine.histories(self.store.get(lid))[0].target_count
         wid = self.store.get(lid)['session']['pending']['word_id']
         ans = self.client.post(
             f'/api/learners/{lid}/answer',
@@ -192,15 +224,14 @@ class TestUXPedagogyUpgrades(unittest.TestCase):
         self.assertTrue(ans['feedback']['assisted_correct'])
         self.assertFalse(ans['feedback']['slam_history_updated'])
         self.assertEqual(ans['feedback']['outcome_kind'], 'assisted_hint')
-        self.assertEqual(ans['feedback']['history_update']['after']['general']['count'], 0)
+        self.assertEqual(ans['feedback']['history_update']['after']['general']['count'], before_count)
         st_after = self.store.get(lid)
         self.assertIn(wid, st_after['assisted_review_queue'])
         self.assertEqual(st_after['session']['wrong_counts'].get(wid, 0), 0)
 
-        # Next prompt (listen): test progressive hints + "I don't know"
-        nxt = self.client.post(f'/api/learners/{lid}/next').get_json()
+        # A Listening prompt: progressive hints + "I don't know"
+        nxt = self._practice_question(lid, ans, LISTEN)
         q2 = nxt['question']
-        self.assertEqual(q2['mode'], LISTEN)
         h_listen = self.client.post(f'/api/learners/{lid}/hint', json={'question_id': q2['id']}).get_json()
         self.assertEqual(h_listen['question']['hint']['level'], 1)
 

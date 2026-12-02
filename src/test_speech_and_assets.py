@@ -187,12 +187,38 @@ class TestSpeechProvenanceAndPackaging(unittest.TestCase):
         self.assertEqual(status['missing_artifacts'], [])
         self.assertTrue(status['whisper_cache_present'])
 
+    def _answer_until(self, lid, resp, want_mode=None):
+        """Answer prompts correctly (intro cards dismissed) until a `want_mode` prompt is open or the round ends."""
+        for _ in range(40):
+            if resp['stage'] == 'intro':
+                resp = self.client.post(
+                    f'/api/learners/{lid}/intro-done', json={'question_id': resp['intro_card']['question_id']},
+                ).get_json()
+            if resp['stage'] == 'feedback':
+                resp = self.client.post(f'/api/learners/{lid}/next').get_json()
+                continue
+            if resp['stage'] == 'summary':
+                return resp
+            q = resp['question']
+            if want_mode and q['mode'] == want_mode:
+                return resp
+            w = self.engine.words[self.store.get(lid)['session']['pending']['word_id']]
+            body = ({'question_id': q['id'], 'answer': w['target_word']} if q['mode'] in ('reverse_translate', 'listen')
+                    else {'question_id': q['id'], 'dont_know': True})
+            resp = self.client.post(f'/api/learners/{lid}/answer', json=body).get_json()
+        return resp
+
     def test_f11_assisted_hint_never_adds_fake_miss_to_slam_history_and_queues_followup(self):
         resp = self.client.post('/api/learners', json={'name': 'F11 Learner', 'topics': ['animals', 'food']}).get_json()
         lid = resp['learner']['id']
+        resp = self._answer_until(lid, resp)  # the starting test has no hints
+        self.assertEqual(resp['stage'], 'summary')
+        resp = self.client.post(f'/api/learners/{lid}/round').get_json()
+        resp = self._answer_until(lid, resp, want_mode='reverse_translate')
         q = resp['question']
         wid = self.store.get(lid)['session']['pending']['word_id']
         target = self.engine.words[wid]['target_word']
+        count_before = self.engine.histories(self.store.get(lid))[0].target_count
 
         self.client.post(f'/api/learners/{lid}/hint', json={'question_id': q['id']})
         ans = self.client.post(f'/api/learners/{lid}/answer', json={'question_id': q['id'], 'answer': target}).get_json()
@@ -203,17 +229,11 @@ class TestSpeechProvenanceAndPackaging(unittest.TestCase):
         self.assertEqual(st['session']['wrong_counts'].get(wid, 0), 0)
         self.assertIn(wid, st['assisted_review_queue'])
         learning_hist, _ = self.engine.histories(st)
-        self.assertEqual(learning_hist.target_count, 0)
+        self.assertEqual(learning_hist.target_count, count_before)
 
-        # Verify unassisted follow-up later clears assisted_review_queue and sets after_assisted_hint
-        self.client.post(f'/api/learners/{lid}/next')
-        for _ in range(11):
-            cur = self.client.get(f'/api/learners/{lid}').get_json()['question']
-            w_cur = self.store.get(lid)['session']['pending']['word_id']
-            self.client.post(f'/api/learners/{lid}/answer', json={'question_id': cur['id'], 'answer': self.engine.words[w_cur]['target_word']})
-            self.client.post(f'/api/learners/{lid}/next')
-
-        # Now start Round 1 — assisted_review_queue word receives +0.15 followup bonus when eligible for review
+        # Next round: the assisted_review_queue word receives the +0.15 follow-up bonus when it is picked
+        resp = self._answer_until(lid, ans)
+        self.assertEqual(resp['stage'], 'summary')
         r1 = self.client.post(f'/api/learners/{lid}/round').get_json()
         if r1['stage'] == 'intro':
             r1 = self.client.post(f'/api/learners/{lid}/intro-done', json={'question_id': r1['intro_card']['question_id']}).get_json()

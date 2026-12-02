@@ -400,3 +400,82 @@ class TestPerModeKnowledge(unittest.TestCase):
                     self.assertEqual(w['modes'][mode]['last'], 1)
             if w['status'] != 'new' and w['missing_modes']:
                 self.assertNotEqual(w['status'], 'mastered')
+
+
+class TestStartingTestStatusAndInterest(unittest.TestCase):
+    """Diagnostic has no hints, word status uses the weaker core mode, interest checks rotate and dislikes lower."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = TutorEngine()
+
+    def test_no_hints_in_the_diagnostic(self):
+        e = self.engine
+        state = e.new_learner('NoHint', ['animals'])
+        self.assertEqual(state['session']['kind'], 'diagnostic')
+        with self.assertRaises(TutorError):
+            e.request_hint(state, state['session']['pending']['id'])
+
+    def test_status_uses_the_weaker_core_mode(self):
+        e = self.engine
+        state = e.new_learner('Ears', ['animals'])
+        rnd = random.Random(1)
+        for _ in range(160):  # writes everything right, never recognises a word by ear
+            if state['stage'] == 'intro':
+                e.complete_intro(state)
+            elif state['stage'] == 'feedback':
+                e.next_step(state)
+            elif state['session']['completed']:
+                e.start_session(state)
+            else:
+                p = state['session']['pending']
+                w = e.words[p['word_id']]
+                if p['format'] == 'reverse_translate':
+                    e.answer(state, p['id'], w['target_word'])
+                elif p['format'] == 'listen':
+                    e.answer(state, p['id'], 'xx')
+                else:
+                    e.answer(state, p['id'], None, dont_know=True)
+        m = e.word_mastery(state)
+        seen = [w for w in m['words'] if w['status'] != 'new']
+        self.assertTrue(seen)
+        words = [e.words[w['word_id']] for w in seen]
+        text = e.score(state, words, 'reverse_translate')
+        listen = e.score(state, words, 'listen')
+        for w in seen:
+            low = min(text[w['word_id']]['p_correct'], listen[w['word_id']]['p_correct'])
+            self.assertAlmostEqual(w['p_now'], round(low, 4), places=4)
+        self.assertTrue(any(w['weak_mode'] == 'listen' and w['status'] == 'due' for w in seen))
+
+    def test_dislike_never_raises_interest(self):
+        e = self.engine
+        state = e.new_learner('Dislike', ['animals', 'food'])
+        play(e, state, 60, accuracy=0.9, seed=2)
+        for _ in range(200):
+            due = e.interest_check_due(state)
+            if due:
+                break
+            play(e, state, 1, accuracy=0.9, seed=2)
+        self.assertIsNotNone(due)
+        state.setdefault('interest', None)
+        e.record_interest_feedback(state, due['topic'], liked=True)  # creates the profile if missing
+        state['interest']['profile'][due['topic']] = 0.05
+        state['interest']['checks'] = []
+        e.record_interest_feedback(state, due['topic'], liked=False)
+        self.assertLessEqual(state['interest']['profile'][due['topic']], 0.05)
+
+    def test_interest_checks_rotate_across_practised_topics(self):
+        e = self.engine
+        animal = next(w for w in e.catalog['words'] if w['topic_id'] == 'animals')
+        food = next(w for w in e.catalog['words'] if w['topic_id'] == 'food')
+        state = {
+            'topics': ['animals', 'food'], 'stage': 'feedback',
+            'session': {'kind': 'practice', 'id': 's1', 'answers': ['a1', 'a2', 'a3', 'a4']},
+            'attempts': [{'id': 'a1', 'topic_id': 'food', 'word_id': food['id']}] +
+                        [{'id': f'a{i}', 'topic_id': 'animals', 'word_id': animal['id']} for i in (2, 3, 4)],
+            'feedback': {'word_id': animal['id'], 'expected': animal['target_word']},
+            'interest': {'checks': [{'topic': 'animals'}, {'topic': 'animals'}]},
+        }
+        self.assertEqual(e.interest_check_due(state)['topic'], 'food')
+        state['interest']['checks'] = []
+        self.assertEqual(e.interest_check_due(state)['topic'], 'animals')  # tie: the word just answered

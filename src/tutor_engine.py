@@ -683,8 +683,22 @@ class TutorEngine:
         checks = (state.get('interest') or {}).get('checks', [])
         if any(c.get('session_id') == session.get('id') and c.get('answer_index') == answered for c in checks):
             return None
-        topic = word['topic_id']
+        topic = self._interest_check_topic(state, word, checks)
         return {'topic': topic, 'title': self.topics[topic]['title'], 'answer_index': answered}
+
+    def _interest_check_topic(self, state: dict, word: dict, checks: list[dict]) -> str:
+        """Which chosen topic to ask about: the one asked least so far, among the topics practised in this
+        round (ties: the topic of the word just answered). Asking only about the word just answered kept
+        asking about the favourite topic, since the interest bonus makes its words come up most."""
+        session = state.get('session') or {}
+        round_ids = set(session.get('answers', []))
+        practised = {
+            a['topic_id'] for a in state.get('attempts', [])
+            if a.get('id') in round_ids and a.get('topic_id') in state['topics']
+        }
+        practised.add(word['topic_id'])
+        asked = Counter(c.get('topic') for c in checks)
+        return min(sorted(practised), key=lambda t: (asked.get(t, 0), t != word['topic_id']))
 
     def record_interest_feedback(self, state: dict, topic: str, liked: bool) -> None:
         due = self.interest_check_due(state)
@@ -709,7 +723,9 @@ class TutorEngine:
         if 'in_practice' not in interest['modalities']:
             interest['modalities'].append('in_practice')
         before = float(interest['profile'].get(topic, 0.0))
-        target = 1.0 if liked else 0.1
+        # A "not really" moves interest toward 0, so it can only lower it (a target of 0.1 used to raise
+        # a topic that was already below 0.1).
+        target = 1.0 if liked else 0.0
         after = round(before + INTEREST_LEARNING_RATE * (target - before), 4)
         interest['profile'][topic] = after
         interest.setdefault('checks', []).append({
@@ -1099,6 +1115,9 @@ class TutorEngine:
             raise TutorError('Question prediction was upgraded. Please reload before requesting a hint.')
         if state.get('stage') != 'question' or not pending or (question_id and pending['id'] != question_id):
             raise TutorError('No active prompt is open for a hint.')
+        if session.get('kind') == 'diagnostic':
+            # The diagnostic measures the unassisted starting level; hinted answers carry no evidence for it.
+            raise TutorError('Hints are not available in the starting test.')
         max_lvl = self._max_hint_level(pending['format'])
         curr_lvl = int(pending.get('hint_level', 0))
         if curr_lvl >= max_lvl:
@@ -1250,8 +1269,14 @@ class TutorEngine:
         updated_history, _ = self.histories(state)
         history_after = self.history_snapshot(updated_history, wk, actual_fmt)
         attempt['history_after'] = history_after
-        # Predicted (Write-mode) recall right after this answer: the reference point for "forgotten since".
-        attempt['p_after'] = round(float(self.score(state, [word], TEXT, day_override=day_now)[word['id']]['p_correct']), 4)
+        # Predicted recall right after this answer: the reference point for "forgotten since".
+        # Stored per core mode, so a later drop in Listening counts as "forgotten" too (see word_mastery).
+        p_core = {
+            m: round(float(self.score(state, [word], m, day_override=day_now)[word['id']]['p_correct']), 4)
+            for m in CORE_MODES
+        }
+        attempt['p_after_core'] = p_core
+        attempt['p_after'] = min(p_core.values())
 
         session['answers'].append(attempt['id'])
         session['word_counts'][word['id']] = session['word_counts'].get(word['id'], 0) + 1
@@ -1556,10 +1581,12 @@ class TutorEngine:
         for a in attempts:
             by_word.setdefault(a['word_id'], []).append(a)
         seen = [w for w in words if w['id'] in by_word]
-        scores = self.score(state, seen, TEXT) if seen else {}
+        # Recall is predicted for both core modes and the weaker one decides the status: a word the learner
+        # writes well but cannot recognise by ear (or the other way round) still needs review.
+        scores = {m: self.score(state, seen, m) if seen else {} for m in CORE_MODES}
         # What-if: the same HGB recall model queried MASTERED_HORIZON_DAYS from now (no new practice).
         future_day = self.effective_day(state) + MASTERED_HORIZON_DAYS
-        future = self.score(state, seen, TEXT, day_override=future_day) if seen else {}
+        future = {m: self.score(state, seen, m, day_override=future_day) if seen else {} for m in CORE_MODES}
         mode_stats = self.word_mode_stats(state)
         items, counts = [], Counter()
         topic_stats = {t: Counter() for t in state['topics']}
@@ -1568,17 +1595,25 @@ class TutorEngine:
             ws = mode_stats.get(w['id'], {})
             missing = [m for m in CORE_MODES if not (ws.get(m, {}).get('correct', 0) >= 1 and ws.get(m, {}).get('last') == 1)]
             p_future = None
+            weak_mode = None
             if not hist:
                 status, p_now = 'new', None
             else:
-                sc = scores[w['id']]
-                p_now = float(sc['p_correct'])
-                p_future = float(future[w['id']]['p_correct'])
+                p_modes = {m: float(scores[m][w['id']]['p_correct']) for m in CORE_MODES}
+                weak_mode = min(CORE_MODES, key=lambda m: p_modes[m])
+                p_now = p_modes[weak_mode]
+                p_future = min(float(future[m][w['id']]['p_correct']) for m in CORE_MODES)
                 # "Last answer correct" is judged on the core modes only (as `missing` already does per mode):
                 # a 4-option Visual guess or a skipped Speak prompt must not make or break 'mastered'.
                 core_last_ok = all(ws.get(m, {}).get('last') == 1 for m in CORE_MODES)
-                p_after = next((a.get('p_after') for a in reversed(hist) if a.get('p_after') is not None), None)
-                forgot = p_after is not None and (float(p_after) - p_now) >= DUE_DROP
+                last = next((a for a in reversed(hist) if a.get('p_after') is not None), None)
+                if last is None:
+                    forgot = False
+                elif last.get('p_after_core'):
+                    forgot = any(float(last['p_after_core'][m]) - p_modes[m] >= DUE_DROP
+                                 for m in CORE_MODES if m in last['p_after_core'])
+                else:  # answers saved before per-mode p_after: that value was the Writing prediction
+                    forgot = float(last['p_after']) - p_modes[TEXT] >= DUE_DROP
                 if p_now < DUE_P or forgot:
                     status = 'due'
                 elif (
@@ -1599,6 +1634,7 @@ class TutorEngine:
                 'status': status,
                 'p_now': None if p_now is None else round(p_now, 4),
                 'p_in_7_days': None if p_future is None else round(p_future, 4),
+                'weak_mode': weak_mode,  # core mode with the lower predicted recall (it sets p_now)
                 'attempts': len(hist),
                 'modes': {m: {k: v[k] for k in ('n', 'correct', 'last')} for m, v in ws.items()},
                 'missing_modes': missing if hist else list(CORE_MODES),
@@ -1625,7 +1661,8 @@ class TutorEngine:
         return {
             'days_away': round(days_away, 2),
             'due_count': len(due),
-            'due_words': [{'spanish': w['spanish'], 'english': w['english'], 'p_now': w['p_now']} for w in due[:5]],
+            'due_words': [{'spanish': w['spanish'], 'english': w['english'], 'p_now': w['p_now'],
+                           'weak_mode': w.get('weak_mode')} for w in due[:5]],
             'mastered_count': mastery['counts']['mastered'],
         }
 
