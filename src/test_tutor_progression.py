@@ -207,15 +207,15 @@ class TestLauncherRestartsOutdatedServer(unittest.TestCase):
         self.assertEqual(self.client.post('/api/admin/shutdown').status_code, 403)
 
 
-class TestListenFirstEncounter(unittest.TestCase):
-    def test_new_listen_word_skips_intro_and_reveals_after_answer(self):
+class TestListenRevealOrder(unittest.TestCase):
+    """New words: intro card first (any mode). Known words in Listen: audio only, reveal after answering."""
+
+    def test_new_words_get_intro_and_known_listen_words_stay_hidden(self):
         e = TutorEngine()
         state = e.new_learner('Ear', ['animals', 'food', 'home'])
-        listen_new = intro_other = 0
-        for _ in range(400):
+        known_listen = 0
+        for _ in range(500):
             if state['stage'] == 'intro':
-                self.assertNotEqual(state['intro_card']['mode'], 'listen')
-                intro_other += 1
                 e.complete_intro(state)
             elif state['stage'] == 'feedback':
                 e.next_step(state)
@@ -224,17 +224,18 @@ class TestListenFirstEncounter(unittest.TestCase):
             else:
                 p = state['session']['pending']
                 w = e.words[p['word_id']]
-                first = bool(p.get('first_encounter'))
+                if state['session']['kind'] == 'practice':
+                    self.assertIn(w['id'], state['introduced_words'] + [a['word_id'] for a in state['attempts']])
+                if p['format'] == 'listen' and state['session']['kind'] == 'practice':
+                    self.assertIsNone(e.payload(state)['question']['prompt'])
                 if p['format'] in ('reverse_translate', 'listen'):
                     e.answer(state, p['id'], w['target_word'])
                 else:
                     e.answer(state, p['id'], None, dont_know=True)
-                if first:
-                    self.assertEqual(p['format'], 'listen')
-                    self.assertTrue(state['feedback']['first_encounter'])
+                if p['format'] == 'listen' and state['session']['kind'] == 'practice':
                     self.assertEqual(state['feedback']['expected'], w['target_word'])
-                    self.assertIn(w['id'], state['introduced_words'])
-                    listen_new += 1
-            if listen_new >= 2:
+                    self.assertEqual(state['feedback']['english'], w.get('english', ''))
+                    known_listen += 1
+            if known_listen >= 2:
                 break
-        self.assertGreaterEqual(listen_new, 1)
+        self.assertGreaterEqual(known_listen, 1)

@@ -1105,11 +1105,6 @@ function renderFeedbackCard(data) {
       ${statusNoteHtml}
       ${hintHtml}
       ${pronHtml}
-      ${f.first_encounter ? `
-        <div class="new-word-reveal">
-          <img src="${esc(f.image)}" alt="${esc(f.english || '')}">
-          <div><strong>New word!</strong><br><small>You heard it first; here is how it is written and what it means.</small></div>
-        </div>` : ''}
       <p class="expected-word">${esc(f.expected_with_article || f.expected)}</p>
       <p class="translation">${esc(f.english || '')}</p>
       <button type="button" class="play-button" id="play-fb-audio"><span class="speaker">🔊</span> Listen to Native Spanish</button>
