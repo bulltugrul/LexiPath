@@ -41,8 +41,9 @@ PROFILE_PRIOR_WEIGHT = 0.5   # pseudo-count that keeps a 1-message profile from 
 CHAT_QUESTIONS = [
     "Hi! I'm your Spanish tutor. Before we start, tell me a little about yourself: what do you enjoy doing in your free time?",
     "Imagine you are in a Spanish-speaking country. What would you most like to talk about or do there?",
-    "Last question: is there anything else you love? A hobby, a place, a favourite food, animal or something you collect?",
 ]
+# After the text/voice questions the chat shows the picture board as its last turn (visual modality).
+PICTURE_TURN = "Last step: tap \u2661 on the pictures you like below. You can open a picture to look closer."
 
 
 # Hand-written topic vocabulary that extends the catalog glosses (domain knowledge, not learned).
@@ -208,7 +209,7 @@ def suggest_topics(profile: dict, max_topics: int = 4) -> list[str]:
     return picked
 
 
-def tutor_reply(detected: list[str], topic_titles: dict[str, str], next_index: int, suggested: list[str]) -> str:
+def tutor_reply(detected: list[str], topic_titles: dict[str, str], next_index: int, suggested: list[str] | None = None) -> str:
     """Rule-based dialogue manager: acknowledge model output, then ask the next scripted question."""
     if detected:
         names = ', '.join(topic_titles.get(t, t) for t in detected[:3])
@@ -217,13 +218,4 @@ def tutor_reply(detected: list[str], topic_titles: dict[str, str], next_index: i
         ack = "Thanks for sharing!"
     if next_index < len(CHAT_QUESTIONS):
         return f"{ack} {CHAT_QUESTIONS[next_index]}"
-    if suggested:
-        names = ', '.join(topic_titles.get(t, t) for t in suggested)
-        return (
-            f"{ack} From our chat I think you will enjoy: {names}. "
-            "Next, show me which pictures you like, then you can confirm your topics."
-        )
-    return (
-        f"{ack} I could not spot a clear favourite yet. Tell me more, or let the pictures "
-        "on the next screen show me what you like."
-    )
+    return f"{ack} {PICTURE_TURN}"
