@@ -53,6 +53,7 @@ from interest_model import (
     suggest_topics,
     tutor_reply,
 )
+from visual_interest import clean_signals, fuse_profiles, select_board_words, visual_topic_profile
 from temporal_features import (
     HGB_ALL_COLS,
     MODEL_VERSION,
@@ -127,6 +128,8 @@ class TutorEngine:
         }
         self._speech_scorer: SpeechScorer | None = None
         self.interest_model = InterestModel.load(ROOT / 'outputs/v2_models/interest_model_v2.joblib')
+        self._word_topics = {wid: w['topic_id'] for wid, w in self._v2_words.items()}
+        self.visual_board = select_board_words(self.vision_bundle, self._word_topics)
 
         assert len(self.words) == 100
         assert len(self.topics) == 6
@@ -204,10 +207,45 @@ class TutorEngine:
             'done': done,
         }
 
+    def visual_board_payload(self) -> dict:
+        """Pictures for the onboarding picture board (topic labels are not revealed to the browser)."""
+        order = sorted(self.visual_board, key=lambda wid: uuid.uuid5(uuid.NAMESPACE_OID, wid).hex)
+        return {
+            'items': [
+                {'word_id': wid, 'image': self.visual_url(wid), 'caption': self._v2_words[wid].get('english', '')}
+                for wid in order
+            ],
+        }
+
+    def analyze_visual_interest(self, signals) -> dict:
+        try:
+            clean = clean_signals(signals, set(self.visual_board))
+        except ValueError as exc:
+            raise TutorError(str(exc)) from exc
+        return visual_topic_profile(clean, self._word_topics, list(self._v2_topics))
+
+    def analyze_interest(self, messages=None, visual_signals=None) -> dict:
+        """Fuse the text/voice chat profile and the visual picture-board profile into one interest profile."""
+        topic_ids = list(self._v2_topics)
+        chat = self.analyze_interest_chat(messages or []) if messages else None
+        if chat and not chat['turns']:
+            chat = None
+        visual = self.analyze_visual_interest(visual_signals) if visual_signals else None
+        if visual and not visual['pictures']:
+            visual = None
+        profile = fuse_profiles(chat['profile'] if chat else None, visual['profile'] if visual else None, topic_ids)
+        return {
+            'chat': chat,
+            'visual': visual,
+            'modalities': [m for m, v in (('text_voice', chat), ('visual', visual)) if v],
+            'profile': profile,
+            'suggested_topics': suggest_topics(profile),
+        }
+
     def transcribe_interest_audio(self, raw_audio_bytes: bytes) -> dict:
         return self.speech_scorer.transcribe_english(raw_audio_bytes)
 
-    def new_learner(self, name: str, topics: list[str], interest_chat=None) -> dict:
+    def new_learner(self, name: str, topics: list[str], interest_chat=None, visual_signals=None) -> dict:
         selected = list(dict.fromkeys(topics))
         if not selected or any(topic not in self._v2_topics for topic in selected):
             raise TutorError('Please select at least one Spanish learning topic.')
@@ -233,12 +271,19 @@ class TutorEngine:
             'stage': 'question',
             'interest': None,
         }
-        if interest_chat:
-            analysis = self.analyze_interest_chat(interest_chat)
-            if analysis['turns']:
+        if interest_chat or visual_signals:
+            analysis = self.analyze_interest(interest_chat, visual_signals)
+            if analysis['modalities']:
+                chat, visual = analysis['chat'], analysis['visual']
                 state['interest'] = {
-                    'model_version': analysis['model_version'],
-                    'chat': analysis['turns'],
+                    'model_version': self.interest_model.version,
+                    'modalities': analysis['modalities'],
+                    'chat': chat['turns'] if chat else [],
+                    'chat_profile': chat['profile'] if chat else None,
+                    'visual': visual['pictures'] if visual else [],
+                    'visual_profile': visual['profile'] if visual else None,
+                    'attention_model': visual['attention_model'] if visual else None,
+                    'favourite_words': visual['favourite_words'] if visual else [],
                     'profile': analysis['profile'],
                     'suggested_topics': analysis['suggested_topics'],
                     'chosen_topics': selected,
@@ -1477,6 +1522,8 @@ class TutorEngine:
                         'profile': copy.deepcopy(state['interest']['profile']),
                         'suggested_topics': list(state['interest']['suggested_topics']),
                         'messages': len(state['interest']['chat']),
+                        'pictures_liked': len(state['interest'].get('favourite_words', [])),
+                        'modalities': list(state['interest'].get('modalities', ['text_voice'])),
                     }
                     if state.get('interest')
                     else None

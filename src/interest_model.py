@@ -221,9 +221,9 @@ def tutor_reply(detected: list[str], topic_titles: dict[str, str], next_index: i
         names = ', '.join(topic_titles.get(t, t) for t in suggested)
         return (
             f"{ack} From our chat I think you will enjoy: {names}. "
-            "I have pre-selected these topics for you below. Feel free to change them."
+            "Next, show me which pictures you like, then you can confirm your topics."
         )
     return (
-        f"{ack} I could not spot a clear favourite yet, so pick the topics you like below "
-        "(or tell me more about your hobbies)."
+        f"{ack} I could not spot a clear favourite yet. Tell me more, or let the pictures "
+        "on the next screen show me what you like."
     )

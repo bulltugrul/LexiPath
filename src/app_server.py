@@ -72,6 +72,7 @@ def create_app(db_path=None):
                 'isolation_forest',
                 'cv_cosine_knn',
                 'tfidf_ovr_logreg_interest',
+                'gmm_dwell_attention',
             ],
             'external_perception_backbone': 'faster-whisper-tiny (zero-shot Spanish ASR) + MFCC-DTW',
             'modalities': list(ALL_MODALITIES),
@@ -114,7 +115,7 @@ def create_app(db_path=None):
             raise TutorError('Please choose at least one topic.')
         if not isinstance(data.get('name', ''), str):
             raise TutorError('Learner name must be a text string.')
-        state = engine.new_learner(data.get('name'), data['topics'], data.get('interest_chat'))
+        state = engine.new_learner(data.get('name'), data['topics'], data.get('interest_chat'), data.get('visual_signals'))
         store.create(state)
         return jsonify(engine.payload(state)), 201
 
@@ -127,6 +128,15 @@ def create_app(db_path=None):
     def interest_analyze():
         data = body()
         return jsonify(engine.analyze_interest_chat(data.get('messages', [])))
+
+    @app.get('/api/interest/visual-board')
+    def interest_visual_board():
+        return jsonify(engine.visual_board_payload())
+
+    @app.post('/api/interest/profile')
+    def interest_profile():
+        data = body()
+        return jsonify(engine.analyze_interest(data.get('messages') or [], data.get('visual_signals') or []))
 
     @app.post('/api/interest/transcribe')
     def interest_transcribe():
