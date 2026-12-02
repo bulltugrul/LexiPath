@@ -210,7 +210,7 @@ function cumulativeChartSvg(chart) {
 
 /* -------------------------------------------------------------------------
  * Onboarding: one getting-to-know-you conversation
- *   1-2. text or voice answers  -> supervised interest classifier (TF-IDF + LogReg)
+ *   1-2. typed answers  -> supervised interest classifier (TF-IDF + LogReg)
  *   3.   picture turn (likes + dwell time) -> per-learner GMM attention model
  *   then a confirmation card: "we start with these topics" (Change -> topic grid)
  * ------------------------------------------------------------------------- */
@@ -221,8 +221,6 @@ function freshChatState() {
     log: [],             // [{role: 'tutor'|'learner', text, source?, detected?}]
     analysis: null,      // last /api/interest/analyze response
     phase: 'text',       // 'text' -> 'pictures' -> 'confirm'
-    recorder: null,
-    chunks: [],
     status: '',
     started: false,
   };
@@ -460,8 +458,7 @@ function renderInterestChat() {
       return `<div class="chat-msg tutor"><span class="chat-avatar" aria-hidden="true">L</span><p>${esc(m.text)}</p></div>`;
     }
     const tags = (m.detected || []).map((d) => `<span class="soft-pill">${esc(topicTitle(d))}</span>`).join('');
-    const icon = m.source === 'voice' ? '<span class="chat-source" title="Spoken, transcribed offline by Whisper">🎤</span> '
-      : (m.source === 'pictures' ? '<span class="chat-source">🖼️</span> ' : '');
+    const icon = m.source === 'pictures' ? '<span class="chat-source">🖼️</span> ' : '';
     return `
       <div class="chat-msg learner">
         <p>${icon}${esc(m.text)}</p>
@@ -475,7 +472,6 @@ function renderInterestChat() {
       <form class="chat-input-row" id="chat-form">
         <input id="chat-input" type="text" maxlength="400" autocomplete="off" placeholder="Type your answer…" aria-label="Your answer">
         <button type="submit" class="primary-button">Send</button>
-        <button type="button" class="secondary-button" id="chat-mic">${chat.recorder ? '■ Stop' : '🎤 Speak'}</button>
       </form>`;
   } else if (chat.phase === 'pictures') {
     bottom = pictureTurnHtml();
@@ -488,7 +484,7 @@ function renderInterestChat() {
     <p class="eyebrow">Step 1 · Getting to know you</p>
     <h1>Let's get to know each other</h1>
     <p class="lead">
-      Two short questions (type or speak in English) and a few pictures. A supervised <code>TF-IDF + Logistic Regression</code>
+      Two short questions (type in English) and a few pictures. A supervised <code>TF-IDF + Logistic Regression</code>
       model reads your answers, a per-learner <code>Gaussian Mixture</code> reads how long you look at each picture,
       and together they decide which Spanish topics you start with.
     </p>
@@ -586,51 +582,6 @@ function wireChatInput(chat) {
   const input = document.getElementById('chat-input');
   if (input && !appState.busy) input.focus();
 
-  document.getElementById('chat-mic')?.addEventListener('click', async () => {
-    if (chat.recorder) {
-      if (chat.recorder.rec.state === 'recording') chat.recorder.rec.stop();
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      showError('Microphone capture is unavailable in this browser; please type your answer.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const rec = new MediaRecorder(stream);
-      chat.chunks = [];
-      chat.recorder = { rec, stream };
-      rec.ondataavailable = (e) => { if (e.data.size > 0) chat.chunks.push(e.data); };
-      rec.onstop = async () => {
-        stream.getTracks().forEach((t) => t.stop());
-        chat.recorder = null;
-        const blob = new Blob(chat.chunks, { type: rec.mimeType || 'audio/webm' });
-        const fd = new FormData();
-        fd.append('audio', blob, 'interest.webm');
-        chat.status = 'Transcribing your voice offline with Whisper…';
-        renderInterestChat();
-        try {
-          const res = await apiJson('/api/interest/transcribe', { method: 'POST', body: fd });
-          chat.status = '';
-          if (!res.transcript) {
-            showError('I could not hear any speech. Please try again or type your answer.');
-            renderInterestChat();
-            return;
-          }
-          await sendInterestMessage(res.transcript, 'voice');
-        } catch (err) {
-          chat.status = '';
-          showError(err.message);
-          renderInterestChat();
-        }
-      };
-      rec.start();
-      chat.status = 'Recording… speak in English, then press Stop.';
-      renderInterestChat();
-    } catch (err) {
-      showError(`Microphone access error: ${err.message}`);
-    }
-  });
 }
 
 function openNewLearnerFlow() {

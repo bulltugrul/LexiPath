@@ -188,7 +188,7 @@ class TutorEngine:
             text = m['text'].strip()[: self.MAX_CHAT_CHARS]
             if not text:
                 continue
-            source = m.get('source') if m.get('source') in ('text', 'voice') else 'text'
+            source = m.get('source') if m.get('source') in ('text',) else 'text'
             out.append({'text': text, 'source': source})
         return out
 
@@ -252,9 +252,6 @@ class TutorEngine:
             'profile': profile,
             'suggested_topics': suggest_topics(profile),
         }
-
-    def transcribe_interest_audio(self, raw_audio_bytes: bytes) -> dict:
-        return self.speech_scorer.transcribe_english(raw_audio_bytes)
 
     def new_learner(self, name: str, topics: list[str], interest_chat=None, visual_signals=None) -> dict:
         selected = list(dict.fromkeys(topics))

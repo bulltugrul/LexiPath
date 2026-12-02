@@ -150,17 +150,6 @@ def create_app(db_path=None):
         data = body()
         return jsonify(engine.analyze_interest(data.get('messages') or [], data.get('visual_signals') or []))
 
-    @app.post('/api/interest/transcribe')
-    def interest_transcribe():
-        upload = request.files.get('audio')
-        if not upload:
-            raise TutorError('Provide a recorded audio file.')
-        try:
-            result = engine.transcribe_interest_audio(upload.read())
-        except RuntimeError as exc:
-            raise TutorError(f'Voice input unavailable: {exc}') from exc
-        return jsonify(result)
-
     @app.get('/api/learners/<learner_id>')
     def learner(learner_id):
         return jsonify(engine.payload(_get_active_state(learner_id)))
