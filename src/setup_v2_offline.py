@@ -15,6 +15,7 @@ REQUIRED_FILES = [
     ROOT / 'outputs/v2_models/cognitive_load_v2.joblib',
     ROOT / 'outputs/v2_models/linguistic_difficulty_v2.joblib',
     ROOT / 'outputs/v2_models/ensemble_committee_v2.joblib',
+    ROOT / 'outputs/v2_models/interest_model_v2.joblib',
     ROOT / 'outputs/v2_models/apriori_co_error_rules_v2.json',
 ]
 WHISPER_CACHE = ROOT / 'outputs/v2_models/whisper_cache'
