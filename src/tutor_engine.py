@@ -104,6 +104,10 @@ MASTERED_HALF_LIFE_DAYS = 7.0    # HLR memory half-life needed (with >= 2 correc
 DUE_P = 0.70                     # predicted recall below the learning-zone target (0.70) means review is due
 WELCOME_BACK_DAYS = 0.5          # gap since the last answer that triggers the "welcome back" summary
 TOPIC_UNLOCK_SHARE = 0.5         # share of a topic's words mastered before the next topic is suggested
+MODE_WINDOW = 4                  # last N answers per (word, mode) used for the per-mode skill estimate
+MODE_NEED_WEIGHT = 0.35          # utility bonus per unit gap between a word's modes (weak mode up, strong mode down)
+CORE_MODES = (TEXT, LISTEN)      # modes a word must pass separately before it counts as 'mastered'
+MODE_LABELS = {TEXT: 'Writing', LISTEN: 'Listening', SPEAK: 'Speaking', VISUAL: 'Visual'}
 
 
 class TutorEngine:
@@ -726,6 +730,7 @@ class TutorEngine:
 
         ranked = []
         fav_neighbours = self._favourite_neighbours(state)
+        mode_stats = self.word_mode_stats(state)
         for w in pool:
             sc = scores[w['id']]
             in_vq = w['id'] in visual_queue
@@ -746,7 +751,10 @@ class TutorEngine:
             ib = self.interest_bonus(state, w, fav_neighbours)
             util['interest_bonus'] = ib['total']
             util['interest_detail'] = ib
-            util['total'] = round(float(util['total']) + assisted_bonus + ib['total'], 6)
+            mn = self.mode_need(mode_stats.get(w['id']), mode)
+            util['mode_need'] = mn['bonus']
+            util['mode_detail'] = mn
+            util['total'] = round(float(util['total']) + assisted_bonus + ib['total'] + mn['bonus'], 6)
             ranked.append((util['total'], w['id'], w, sc, util, in_vq, in_aq, co_rule))
 
         # Maximize utility, breaking ties deterministically on word_id
@@ -762,6 +770,16 @@ class TutorEngine:
             in_aq=in_aq,
             co_rule=co_rule,
         )
+        mn = util.get('mode_detail') or {}
+        if mn.get('bonus', 0.0) >= 0.05 and mn.get('strongest'):
+            ws = mode_stats.get(word['id'], {})
+            here = ws.get(mode, {'correct': 0, 'n': 0})
+            best = ws.get(mn['strongest'], {'correct': 0, 'n': 0})
+            reason = (
+                f"Mode focus (+{mn['bonus']:.2f}): this word is weaker in {MODE_LABELS[mode]} "
+                f"({here['correct']}/{here['n']} correct) than in {MODE_LABELS[mn['strongest']]} "
+                f"({best['correct']}/{best['n']}). " + reason
+            )
         ib = util.get('interest_detail') or {}
         if ib.get('favourite'):
             reason = f"Interest match (+{ib['total']:.2f}): you liked this picture on the picture board. " + reason
@@ -1378,6 +1396,55 @@ class TutorEngine:
             }
         return grade
 
+    @staticmethod
+    def word_mode_stats(state: dict) -> dict:
+        """Per-word, per-mode answer record: {word_id: {mode: {n, correct, last, skill}}}.
+
+        skill = Beta(1, 1)-smoothed accuracy over the last MODE_WINDOW unassisted answers in that mode,
+        so one old slip does not dominate and an untried mode sits at the neutral 0.5.
+        """
+        raw: dict[str, dict[str, list[int]]] = {}
+        for a in state.get('attempts', []):
+            fmt = a.get('format')
+            if fmt not in MODE_LABELS:
+                continue
+            ok = int(a.get('correct', 0)) == 1 and not a.get('assisted_correct')
+            raw.setdefault(a['word_id'], {}).setdefault(fmt, []).append(int(ok))
+        out = {}
+        for wid, modes in raw.items():
+            out[wid] = {}
+            for fmt, seq in modes.items():
+                recent = seq[-MODE_WINDOW:]
+                out[wid][fmt] = {
+                    'n': len(seq),
+                    'correct': sum(seq),
+                    'last': seq[-1],
+                    'skill': round((sum(recent) + 1.0) / (len(recent) + 2.0), 4),
+                }
+        return out
+
+    @staticmethod
+    def mode_need(word_stats: dict | None, mode: str) -> dict:
+        """How much this word needs practice in `mode` compared with its other modes.
+
+        deficit = best other mode skill - this mode skill   (this mode is the weak one -> bonus)
+        surplus = this mode skill - weakest other mode skill (this mode is already strong -> penalty)
+        Only modes the learner has actually answered count as "other"; an untried mode is 0.5.
+        """
+        if not word_stats:
+            return {'bonus': 0.0, 'skill': None, 'weakest': None, 'strongest': None}
+        skill = float(word_stats.get(mode, {}).get('skill', 0.5))
+        others = {m: float(v['skill']) for m, v in word_stats.items() if m != mode}
+        if not others:
+            return {'bonus': 0.0, 'skill': skill, 'weakest': None, 'strongest': None}
+        strongest = max(others, key=others.get)
+        weakest = min(others, key=others.get)
+        deficit = max(0.0, others[strongest] - skill)
+        surplus = max(0.0, skill - others[weakest])
+        bonus = round(MODE_NEED_WEIGHT * (deficit - surplus), 4)
+        return {'bonus': bonus, 'skill': skill, 'weakest': weakest, 'strongest': strongest,
+                'other_skill': {m: round(v, 4) for m, v in others.items()}}
+
     def word_mastery(self, state: dict) -> dict:
         """Status of every word in the learner's topics: new / learning / due / mastered."""
         words = [w for w in self.catalog['words'] if w['topic_id'] in state['topics']]
@@ -1387,10 +1454,13 @@ class TutorEngine:
             by_word.setdefault(a['word_id'], []).append(a)
         seen = [w for w in words if w['id'] in by_word]
         scores = self.score(state, seen, TEXT) if seen else {}
+        mode_stats = self.word_mode_stats(state)
         items, counts = [], Counter()
         topic_stats = {t: Counter() for t in state['topics']}
         for w in words:
             hist = by_word.get(w['id'], [])
+            ws = mode_stats.get(w['id'], {})
+            missing = [m for m in CORE_MODES if not (ws.get(m, {}).get('correct', 0) >= 1 and ws.get(m, {}).get('last') == 1)]
             if not hist:
                 status, p_now = 'new', None
             else:
@@ -1406,6 +1476,7 @@ class TutorEngine:
                 elif (
                     n_correct >= 2 and int(hist[-1]['correct']) == 1
                     and float(sc.get('half_life_days') or 0.0) >= MASTERED_HALF_LIFE_DAYS
+                    and not missing
                 ):
                     status = 'mastered'
                 else:
@@ -1421,6 +1492,8 @@ class TutorEngine:
                 'p_now': None if p_now is None else round(p_now, 4),
                 'half_life_days': None if not hist else round(float(scores[w['id']].get('half_life_days') or 0.0), 2),
                 'attempts': len(hist),
+                'modes': {m: {k: v[k] for k in ('n', 'correct', 'last')} for m, v in ws.items()},
+                'missing_modes': missing if hist else list(CORE_MODES),
             })
         topics = {}
         for t, c in topic_stats.items():

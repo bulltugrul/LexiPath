@@ -239,3 +239,43 @@ class TestListenRevealOrder(unittest.TestCase):
             if known_listen >= 2:
                 break
         self.assertGreaterEqual(known_listen, 1)
+
+
+class TestPerModeKnowledge(unittest.TestCase):
+    """A word is tracked per mode: the weak mode is asked more, the strong one less, mastery needs Write + Listen."""
+
+    def test_mode_need_favours_the_weak_mode(self):
+        stats = {
+            'reverse_translate': {'n': 2, 'correct': 0, 'last': 0, 'skill': 0.25},
+            'listen': {'n': 3, 'correct': 3, 'last': 1, 'skill': 0.8},
+            'speak': {'n': 1, 'correct': 1, 'last': 1, 'skill': 0.6667},
+        }
+        self.assertGreater(TutorEngine.mode_need(stats, 'reverse_translate')['bonus'], 0.15)
+        self.assertLess(TutorEngine.mode_need(stats, 'listen')['bonus'], -0.15)
+        self.assertEqual(TutorEngine.mode_need(None, 'listen')['bonus'], 0.0)
+        balanced = {m: {'n': 2, 'correct': 2, 'last': 1, 'skill': 0.75} for m in ('reverse_translate', 'listen')}
+        self.assertEqual(TutorEngine.mode_need(balanced, 'listen')['bonus'], 0.0)
+
+    def test_word_mode_stats_ignores_hinted_answers(self):
+        state = {'attempts': [
+            {'word_id': 'gato', 'format': 'listen', 'correct': 1},
+            {'word_id': 'gato', 'format': 'reverse_translate', 'correct': 1, 'assisted_correct': True},
+            {'word_id': 'gato', 'format': 'reverse_translate', 'correct': 0},
+        ]}
+        s = TutorEngine.word_mode_stats(state)['gato']
+        self.assertEqual(s['listen']['correct'], 1)
+        self.assertEqual((s['reverse_translate']['n'], s['reverse_translate']['correct']), (2, 0))
+
+    def test_mastered_words_passed_both_core_modes(self):
+        e = TutorEngine()
+        state = e.new_learner('Both', ['animals'])
+        play(e, state, 260, accuracy=0.95, seed=3)
+        state['demo_time_offset_days'] = 0.0
+        m = e.word_mastery(state)
+        for w in m['words']:
+            if w['status'] == 'mastered':
+                self.assertEqual(w['missing_modes'], [])
+                for mode in ('reverse_translate', 'listen'):
+                    self.assertEqual(w['modes'][mode]['last'], 1)
+            if w['status'] != 'new' and w['missing_modes']:
+                self.assertNotEqual(w['status'], 'mastered')

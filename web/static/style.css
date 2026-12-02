@@ -308,3 +308,4 @@ h3{font-size:16px;margin:0 0 10px}
 .confirm-card .topic-tags span{background:var(--teal-soft);color:#15423f;padding:4px 10px;border-radius:999px;font-size:14px;font-weight:600}
 .confirm-card .name-row,.chat-pictures .action-row,.confirm-card .action-row{margin:0}
 .chat-pictures .action-row{margin-top:4px}
+.chip-missing{font-size:10px;font-weight:700;margin-left:2px;color:#b45309}

@@ -850,6 +850,7 @@ function renderPredictionBox(q) {
             <dt>4-Model Committee (HGB/MLP/RF/HLR)</dt><dd>${pct(com.p_hist_gbdt)} · ${pct(com.p_mlp)} · ${pct(com.p_rf)} · ${pct(com.p_hlr)}</dd>
             <dt>Learning Zone / Repair / Urgency</dt><dd>${Number(ut.learning_zone || 0).toFixed(2)} / ${Number(ut.repair_need || 0).toFixed(2)} / ${Number(ut.urgency_bonus || 0).toFixed(2)}</dd>
             <dt>Interest (topic / liked picture / look-alike)</dt><dd>${Number(ut.interest_detail?.topic || 0).toFixed(2)} / +${Number(ut.interest_detail?.favourite || 0).toFixed(2)} / +${Number(ut.interest_detail?.neighbour || 0).toFixed(2)}</dd>
+            <dt>Mode focus (this word's weak mode +, strong mode −)</dt><dd>${Number(ut.mode_need || 0) >= 0 ? '+' : ''}${Number(ut.mode_need || 0).toFixed(2)}</dd>
             <dt>Visual / Hesit. / Unc. / Co-Err</dt><dd>+${Number(ut.visual_bonus || 0).toFixed(2)} / +${Number(ut.hesitation_bonus || 0).toFixed(2)} / +${Number(ut.uncertainty_bonus || 0).toFixed(2)} / +${Number(ut.co_error_bonus || 0).toFixed(2)}</dd>
           </dl>
           <dl>
@@ -1440,8 +1441,11 @@ function wordMapHtml(data) {
     const st = m.topics[t] || {};
     const chips = m.words.filter((w) => w.topic === t).map((w) => {
       const meta = STATUS_META[w.status];
-      const tip = `${w.english}${w.p_now !== null ? ` · recall now ${pct(w.p_now)}` : ''}`;
-      return `<span class="word-chip ${meta.cls}" title="${esc(tip)}">${esc(w.spanish)}</span>`;
+      const modeTxt = Object.entries(w.modes || {}).map(([k, v]) => `${MODE_META[k]?.short || k} ${v.correct}/${v.n}`).join(', ');
+      const missing = w.status !== 'new' ? (w.missing_modes || []) : [];
+      const tip = `${w.english}${w.p_now !== null ? ` · recall now ${pct(w.p_now)}` : ''}${modeTxt ? ` · ${modeTxt}` : ''}${missing.length ? ` · still needed: ${missing.map((k) => MODE_META[k]?.short || k).join(' + ')}` : ''}`;
+      const flag = missing.length ? `<sup class="chip-missing">${missing.map((k) => (MODE_META[k]?.short || k)[0]).join('')}</sup>` : '';
+      return `<span class="word-chip ${meta.cls}" title="${esc(tip)}">${esc(w.spanish)}${flag}</span>`;
     }).join('');
     return `
       <div class="wordmap-topic">
@@ -1453,7 +1457,7 @@ function wordMapHtml(data) {
   return `
     <div class="panel wordmap" style="margin-top:20px">
       <h2>Your Word Map</h2>
-      <p class="small-copy">Status from the recall model right now: mastered = at least 2 correct answers (last one correct) and a memory half-life of 7+ days; review due = predicted recall under 70% or more time passed than the word's half-life.</p>
+      <p class="small-copy">Status from the recall model right now: mastered = passed separately in Writing and Listening (last answer in each correct), at least 2 correct answers and a memory half-life of 7+ days; a small W or L on a word marks the mode it still needs; review due = predicted recall under 70% or more time passed than the word's half-life.</p>
       <div class="wordmap-legend">${legend}</div>
       ${rows}
     </div>`;
