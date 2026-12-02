@@ -149,3 +149,59 @@ class TestMasteryAndProgression(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestLauncherRestartsOutdatedServer(unittest.TestCase):
+    """After `git pull`, Baslat.cmd must not keep using a server started with older code (HTTP 404 on new routes)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = TemporaryDirectory(dir=ROOT / 'tmp')
+        cls.app = create_app(_Path(cls.tmp.name) / 'launch.sqlite3')
+        cls.client = cls.app.test_client()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_health_reports_current_code_fingerprint(self):
+        from code_fingerprint import code_fingerprint
+        self.assertEqual(self.client.get('/api/health').get_json()['code_fingerprint'], code_fingerprint())
+
+    def test_fingerprint_ignores_line_endings(self):
+        import shutil
+        from code_fingerprint import code_fingerprint
+        with TemporaryDirectory(dir=ROOT / 'tmp') as tmp:
+            root = _Path(tmp)
+            (root / 'src').mkdir()
+            (root / 'web/static').mkdir(parents=True)
+            (root / 'src/a.py').write_bytes(b'x = 1\ny = 2\n')
+            shutil.copy(ROOT / 'web/index.html', root / 'web/index.html')
+            shutil.copy(ROOT / 'web/static/app.js', root / 'web/static/app.js')
+            lf = code_fingerprint(root)
+            (root / 'src/a.py').write_bytes(b'x = 1\r\ny = 2\r\n')
+            self.assertEqual(code_fingerprint(root), lf)
+            (root / 'src/a.py').write_bytes(b'x = 2\n')
+            self.assertNotEqual(code_fingerprint(root), lf)
+
+    def test_launcher_treats_old_fingerprint_as_not_ready_and_stops_it(self):
+        from unittest.mock import patch
+        import launch_tutor
+        old = {**self.client.get('/api/health').get_json(), 'code_fingerprint': 'old'}
+        with patch.object(launch_tutor, 'health', return_value=old):
+            self.assertTrue(launch_tutor.ready())
+            self.assertFalse(launch_tutor.ready('new'))
+        calls = []
+        states = iter([old, old] + [None] * 5)
+        with patch.object(launch_tutor, 'health', side_effect=lambda: next(states, None)), \
+             patch.object(launch_tutor, 'stop_outdated_server', side_effect=lambda: calls.append('stop')), \
+             patch.object(launch_tutor, 'code_fingerprint', return_value='new'), \
+             patch.object(launch_tutor.subprocess, 'Popen') as popen, \
+             patch.object(launch_tutor.time, 'sleep'), \
+             patch.object(launch_tutor, 'webbrowser'):
+            launch_tutor.main()
+        self.assertEqual(calls, ['stop'])
+        popen.assert_called_once()
+
+    def test_shutdown_requires_launcher_header(self):
+        self.assertEqual(self.client.post('/api/admin/shutdown').status_code, 403)

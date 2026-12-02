@@ -6,10 +6,12 @@ import copy
 import json
 import os
 from pathlib import Path
+import threading
 
 from flask import Flask, jsonify, request, send_from_directory
 
 from adaptive_policy import ALL_MODALITIES
+from code_fingerprint import code_fingerprint
 from temporal_features import MODEL_VERSION
 from tutor_engine import ACTIVE_FEATURES, ROOT, TutorEngine, TutorError
 from tutor_store import LocalStore
@@ -24,6 +26,7 @@ def create_app(db_path=None):
         db_path or os.environ.get('TUTOR_DB', ROOT / 'data/v2/lexipath_students.sqlite3'),
         upgrade=engine.upgrade_state,
     )
+    app.extensions['code_fingerprint'] = code_fingerprint()
     app.extensions['tutor_engine'] = engine
     app.extensions['tutor_store'] = store
     demo_sandboxes: dict[str, dict] = {}
@@ -80,7 +83,16 @@ def create_app(db_path=None):
             'topics': len(engine.topics),
             'model_version': MODEL_VERSION,
             'raw_features': len(ACTIVE_FEATURES),
+            'code_fingerprint': app.extensions['code_fingerprint'],
         })
+
+    @app.post('/api/admin/shutdown')
+    def shutdown():
+        # Used only by launch_tutor.py to replace an outdated server; local requests only.
+        if request.remote_addr not in ('127.0.0.1', '::1') or request.headers.get('X-LexiPath-Launcher') != '1':
+            return jsonify({'error': 'Forbidden.'}), 403
+        threading.Timer(0.3, lambda: os._exit(0)).start()
+        return jsonify({'status': 'stopping'})
 
     # -----------------------------------------------------------------------
     # Main v2 EN->ES Catalog, Media & Learner Routes
