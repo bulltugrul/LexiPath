@@ -759,7 +759,14 @@ function renderSidebarPanel(data) {
       </div>
       <div class="panel">
         <h2>Active Topics</h2>
-        <div class="topic-tags">${data.learner.topics.map((t) => `<span>${esc(t)}</span>`).join('')}</div>
+        <div class="topic-tags">${data.learner.topics.map((t) => `<span>${esc(topicTitle(t))}</span>`).join('')}</div>
+        ${data.learner.interest ? `
+          <h2 style="margin-top:14px">Your Interests</h2>
+          <p class="small-copy">From ${esc((data.learner.interest.modalities || []).map((m) => ({ text_voice: 'chat', visual: 'pictures', in_practice: 'your answers' }[m] || m)).join(' + '))}. Words from your favourite topics get a small priority boost.</p>
+          <div class="interest-bars">${data.learner.topics.map((t) => {
+            const v = Number(data.learner.interest.profile?.[t] || 0);
+            return `<div class="interest-row"><span class="interest-name">${esc(topicTitle(t))}</span><span class="interest-track"><span class="interest-fill" style="width:${Math.round(v * 100)}%"></span></span><span class="interest-val">${pct(v)}</span></div>`;
+          }).join('')}</div>` : ''}
       </div>
     </aside>`;
 }
@@ -826,6 +833,7 @@ function renderPredictionBox(q) {
         ${com.consensus_label ? `<span class="meta-chip">${esc(com.consensus_label)} (σ=${Number(com.epistemic_std || 0).toFixed(3)})</span>` : ''}
         <span class="meta-chip">${esc(prevLbl)}</span>
         <span class="meta-chip">Utility U=${Number(ut.total || 0).toFixed(3)}</span>
+        ${Math.abs(Number(ut.interest_bonus || 0)) >= 0.005 ? `<span class="meta-chip">Interest ${Number(ut.interest_bonus) >= 0 ? '+' : ''}${Number(ut.interest_bonus).toFixed(2)}</span>` : ''}
       </div>
       ${coe ? `<div class="hint-banner" style="margin:10px 0 0"><strong>Apriori Co-Error Link:</strong> ${esc(coe.text)}</div>` : ''}
       <details class="prediction-details">
@@ -835,6 +843,7 @@ function renderPredictionBox(q) {
             <dt>Reference / Ling Prior</dt><dd>${pct(p.ref_difficulty)} / ${pct(ling.predicted_cold_start_acc)}</dd>
             <dt>4-Model Committee (HGB/MLP/RF/HLR)</dt><dd>${pct(com.p_hist_gbdt)} · ${pct(com.p_mlp)} · ${pct(com.p_rf)} · ${pct(com.p_hlr)}</dd>
             <dt>Learning Zone / Repair / Urgency</dt><dd>${Number(ut.learning_zone || 0).toFixed(2)} / ${Number(ut.repair_need || 0).toFixed(2)} / ${Number(ut.urgency_bonus || 0).toFixed(2)}</dd>
+            <dt>Interest (topic / liked picture / look-alike)</dt><dd>${Number(ut.interest_detail?.topic || 0).toFixed(2)} / +${Number(ut.interest_detail?.favourite || 0).toFixed(2)} / +${Number(ut.interest_detail?.neighbour || 0).toFixed(2)}</dd>
             <dt>Visual / Hesit. / Unc. / Co-Err</dt><dd>+${Number(ut.visual_bonus || 0).toFixed(2)} / +${Number(ut.hesitation_bonus || 0).toFixed(2)} / +${Number(ut.uncertainty_bonus || 0).toFixed(2)} / +${Number(ut.co_error_bonus || 0).toFixed(2)}</dd>
           </dl>
           <dl>
@@ -1060,6 +1069,12 @@ function renderFeedbackCard(data) {
           </table>
         </div>
       </div>
+      ${data.interest_check ? `
+        <div class="interest-check" id="interest-check">
+          <span>Are you enjoying <strong>${esc(data.interest_check.title)}</strong> words?</span>
+          <button type="button" class="secondary-button" data-interest-like="1">👍 Yes, more please</button>
+          <button type="button" class="secondary-button" data-interest-like="0">👎 Not really</button>
+        </div>` : ''}
       <div class="action-row">
         <button type="button" class="primary-button" id="next-step-btn">${f.last_question ? 'View Round Analytics →' : 'Next Prompt →'}</button>
       </div>
@@ -1341,6 +1356,20 @@ function wireTutorEvents(data) {
 
   if (data.stage === 'feedback' && data.feedback) {
     document.getElementById('play-fb-audio')?.addEventListener('click', () => playUrl(data.feedback.audio));
+    document.querySelectorAll('[data-interest-like]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (appState.busy) return;
+        appState.busy = true;
+        try {
+          appState.data = await apiJson(`/api/learners/${encodeURIComponent(data.learner.id)}/interest-feedback`, {
+            method: 'POST',
+            body: JSON.stringify({ topic: data.interest_check.topic, liked: btn.getAttribute('data-interest-like') === '1' }),
+          });
+          renderTutor();
+        } catch (err) { showError(err.message); }
+        finally { appState.busy = false; }
+      });
+    });
     document.getElementById('next-step-btn')?.addEventListener('click', async () => {
       if (appState.busy) return;
       appState.busy = true;
