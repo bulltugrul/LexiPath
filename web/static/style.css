@@ -283,3 +283,18 @@ h3{font-size:16px;margin:0 0 10px}
 .board-zoom-card .action-row{justify-content:center}
 
 .interest-check{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0;padding:12px 14px;border-radius:10px;background:var(--teal-soft);font-size:14px}
+
+/* Word map, welcome back, topic suggestion */
+.welcome-card{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;background:#fff;border:1px solid var(--line);border-left:5px solid var(--teal);border-radius:12px;padding:14px 18px;margin:14px 0}
+.welcome-card p{margin:4px 0 0;font-size:14px;color:#33536d}
+.welcome-card.topic-suggest{border-left-color:var(--purple)}
+.wordmap-legend{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 14px}
+.wordmap-topic{margin-bottom:14px}
+.wordmap-head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
+.wordmap-head small{color:var(--muted)}
+.wordmap-chips{display:flex;flex-wrap:wrap;gap:6px}
+.word-chip{display:inline-block;padding:4px 10px;border-radius:999px;font-size:13px;border:1px solid var(--line);background:#f6f9fb;color:#33536d}
+.word-chip.st-mastered{background:var(--teal-soft);border-color:#9fd3c7;color:#0f5c55;font-weight:600}
+.word-chip.st-learning{background:#eef4fb;border-color:#bcd2ea;color:#28507a}
+.word-chip.st-due{background:var(--amber-soft);border-color:#f1c57a;color:#8a5300;font-weight:600}
+.word-chip.st-new{background:#fff;color:#7b8c9b;border-style:dashed}

@@ -45,7 +45,7 @@ from profiles_v2 import (
     observe_profile_attempt,
     score_unsupervised_profile,
 )
-from speech_scoring import SpeechScorer
+from speech_scoring import SpeechScorer, normalize_spanish_text
 from interest_model import (
     CHAT_QUESTIONS,
     InterestModel,
@@ -100,6 +100,10 @@ INTEREST_FAVOURITE_BONUS = 0.15  # word whose picture the learner liked on the p
 INTEREST_NEIGHBOUR_BONUS = 0.05  # word visually close (CV k-NN, same topic) to a liked picture
 INTEREST_CHECK_EVERY = 4         # ask "enjoying <topic>?" after every N practice answers
 INTEREST_LEARNING_RATE = 0.3     # online update step for in-practice like/dislike answers
+MASTERED_HALF_LIFE_DAYS = 7.0    # HLR memory half-life needed (with >= 2 correct, last correct, not due) for 'mastered'
+DUE_P = 0.70                     # predicted recall below the learning-zone target (0.70) means review is due
+WELCOME_BACK_DAYS = 0.5          # gap since the last answer that triggers the "welcome back" summary
+TOPIC_UNLOCK_SHARE = 0.5         # share of a topic's words mastered before the next topic is suggested
 
 
 class TutorEngine:
@@ -1289,6 +1293,8 @@ class TutorEngine:
         if not isinstance(answer, str) or not answer.strip() or len(answer) > 80:
             raise TutorError('Please enter a short Spanish word.')
         grade = evaluate_spanish_text_answer(answer, word)
+        if grade['match_kind'] == 'incorrect':
+            grade = self._diagnose_wrong_answer(state, answer, word, grade)
         spelling_hint = {'match_kind': grade['match_kind'], 'text': grade['hint']} if grade['hint'] else None
         raw_correct = int(grade['correct'])
 
@@ -1329,6 +1335,145 @@ class TutorEngine:
             hint_level=hint_lvl,
             assisted_correct=assisted,
         )
+
+    # ------------------------------------------------------------------
+    # Error diagnosis, word mastery map, welcome back, topic progression
+    # ------------------------------------------------------------------
+    def _catalog_lookup(self) -> tuple[dict, dict]:
+        if not hasattr(self, '_by_spanish'):
+            self._by_spanish = {normalize_spanish_text(w['target_word']): w for w in self.catalog['words']}
+            self._by_english = {}
+            for w in self.catalog['words']:
+                self._by_english.setdefault(w.get('english', '').strip().lower(), w)
+        return self._by_spanish, self._by_english
+
+    def _diagnose_wrong_answer(self, state: dict, answer: str, word: dict, grade: dict) -> dict:
+        """Explain a wrong typed answer: another catalog word (confusion) or the English word (L1 transfer)."""
+        by_es, by_en = self._catalog_lookup()
+        tokens = answer.strip().lower().strip('.,!?;:"\'¡¿ ').split()
+        if len(tokens) >= 2 and tokens[0] in ('el', 'la', 'los', 'las', 'un', 'una', 'unos', 'unas'):
+            tokens = tokens[1:]
+        stem = ' '.join(tokens)
+        target = f"{word.get('article', '')} {word['target_word']}".strip()
+        other = by_es.get(normalize_spanish_text(stem))
+        if other and other['id'] != word['id']:
+            state.setdefault('confusions', []).append({
+                'expected': word['id'],
+                'given': other['id'],
+                'day': round(self.effective_day(state), 4),
+            })
+            queue = state.setdefault('assisted_review_queue', [])
+            if other['id'] not in queue:
+                queue.append(other['id'])  # contrast the two words again soon
+            return {
+                **grade,
+                'match_kind': 'confused_word',
+                'hint': (
+                    f'"{other["target_word"]}" is a real Spanish word, but it means "{other.get("english", "")}". '
+                    f'"{word.get("english", "")}" is "{target}". Both words will come back soon so you can tell them apart.'
+                ),
+            }
+        if stem and stem in by_en:
+            return {
+                **grade,
+                'match_kind': 'english_answer',
+                'hint': f'That is the English word. In Spanish, "{word.get("english", stem)}" is "{target}".',
+            }
+        return grade
+
+    def word_mastery(self, state: dict) -> dict:
+        """Status of every word in the learner's topics: new / learning / due / mastered."""
+        words = [w for w in self.catalog['words'] if w['topic_id'] in state['topics']]
+        attempts = [a for a in state.get('attempts', []) if a.get('format') in (TEXT, LISTEN, SPEAK, VISUAL)]
+        by_word: dict[str, list] = {}
+        for a in attempts:
+            by_word.setdefault(a['word_id'], []).append(a)
+        seen = [w for w in words if w['id'] in by_word]
+        scores = self.score(state, seen, TEXT) if seen else {}
+        items, counts = [], Counter()
+        topic_stats = {t: Counter() for t in state['topics']}
+        for w in words:
+            hist = by_word.get(w['id'], [])
+            if not hist:
+                status, p_now = 'new', None
+            else:
+                sc = scores[w['id']]
+                p_now = float(sc['p_correct'])
+                n_correct = sum(int(a['correct']) for a in hist)
+                past_half_life = (
+                    sc.get('dt_days') is not None and sc.get('half_life_days')
+                    and float(sc['dt_days']) >= float(sc['half_life_days'])
+                )
+                if p_now < DUE_P or past_half_life:
+                    status = 'due'
+                elif (
+                    n_correct >= 2 and int(hist[-1]['correct']) == 1
+                    and float(sc.get('half_life_days') or 0.0) >= MASTERED_HALF_LIFE_DAYS
+                ):
+                    status = 'mastered'
+                else:
+                    status = 'learning'
+            counts[status] += 1
+            topic_stats[w['topic_id']][status] += 1
+            items.append({
+                'word_id': w['id'],
+                'spanish': w['target_word'],
+                'english': w.get('english', ''),
+                'topic': w['topic_id'],
+                'status': status,
+                'p_now': None if p_now is None else round(p_now, 4),
+                'half_life_days': None if not hist else round(float(scores[w['id']].get('half_life_days') or 0.0), 2),
+                'attempts': len(hist),
+            })
+        topics = {}
+        for t, c in topic_stats.items():
+            total = sum(c.values())
+            topics[t] = {**{k: c.get(k, 0) for k in ('new', 'learning', 'due', 'mastered')}, 'total': total,
+                         'mastered_share': round(c.get('mastered', 0) / total, 4) if total else 0.0}
+        return {
+            'counts': {k: counts.get(k, 0) for k in ('new', 'learning', 'due', 'mastered')},
+            'topics': topics,
+            'words': items,
+        }
+
+    def welcome_back(self, state: dict, mastery: dict) -> dict | None:
+        attempts = state.get('attempts', [])
+        if not attempts:
+            return None
+        days_away = self.effective_day(state) - float(attempts[-1]['day'])
+        if days_away < WELCOME_BACK_DAYS:
+            return None
+        due = sorted((w for w in mastery['words'] if w['status'] == 'due'), key=lambda w: w['p_now'])
+        return {
+            'days_away': round(days_away, 2),
+            'due_count': len(due),
+            'due_words': [{'spanish': w['spanish'], 'english': w['english'], 'p_now': w['p_now']} for w in due[:5]],
+            'mastered_count': mastery['counts']['mastered'],
+        }
+
+    def topic_suggestion(self, state: dict, mastery: dict) -> dict | None:
+        """Suggest the next topic once a chosen topic is mostly mastered (most interesting unchosen topic first)."""
+        remaining = [t for t in self._v2_topics if t not in state['topics']]
+        ready = [t for t, st in mastery['topics'].items() if st['mastered_share'] >= TOPIC_UNLOCK_SHARE]
+        if not remaining or not ready:
+            return None
+        profile = self._interest_profile(state) or {}
+        order = {t: i for i, t in enumerate(self._v2_topics)}
+        nxt = sorted(remaining, key=lambda t: (-float(profile.get(t, 0.0)), order[t]))[0]
+        return {
+            'topic': nxt,
+            'title': self.topics[nxt]['title'],
+            'because_of': [self.topics[t]['title'] for t in ready],
+            'interest': round(float(profile.get(nxt, 0.0)), 4) if profile else None,
+        }
+
+    def add_topic(self, state: dict, topic: str) -> None:
+        if topic not in self._v2_topics:
+            raise TutorError('Unknown topic.')
+        if topic in state['topics']:
+            raise TutorError('This topic is already active.')
+        state['topics'].append(topic)
+        state.setdefault('topic_history', []).append({'topic': topic, 'day': round(self.effective_day(state), 4)})
 
     def validate_speech_target(self, state: dict, question_id: str) -> tuple[str, Path]:
         session = state['session']
@@ -1502,6 +1647,7 @@ class TutorEngine:
 
     def payload(self, state: dict) -> dict:
         session = state['session']
+        mastery = self.word_mastery(state)
         public_session = {key: session[key] for key in ('id', 'kind', 'round_number', 'position', 'total', 'completed')}
         results = [a for a in state['attempts'] if a['session_id'] == session['id']]
         public_session['correct'] = sum(a['correct'] for a in results)
@@ -1657,6 +1803,9 @@ class TutorEngine:
                 'models': ['hist_gradient_boosting', 'extended_hlr', 'kmeans_3', 'gmm', 'pca', 'isolation_forest'],
             },
             'interest_check': self.interest_check_due(state),
+            'mastery': mastery,
+            'welcome_back': self.welcome_back(state, mastery),
+            'topic_suggestion': self.topic_suggestion(state, mastery),
             'notice': state.get('model_update_notice'),
             'stage': state['stage'],
             'diagnostic_complete': state['diagnostic_complete'],
