@@ -31,7 +31,7 @@ node --check web/static/app.js
   - `HistGradientBoostingRegressor` (kaynak alıştırma süresi proxy'si / `Exercise RT Proxy`, `DEV ρ=0.411`)
   - `ElasticNet` (soğuk başlangıç İspanyolca kelime zorluğu, 785 kelime 5-fold CV `ρ=0.365`)
   - `K-Means (k=3)` + `GMM` + `PCA` + `Isolation Forest` (6D davranışsal profilleme) & `Apriori` (`566` eş-hata kuralı, blind `TEST` `1.189×` risk oranı)
-- **Yerel Sinyal & Görsel İşleme (SLAM Dışı):** `359-D HSV+HOG+RGB+Hu` + Cosine k-NN görsel çeldirici seçici, `13-coeff MFCC-DTW` akustik benzerlik (`>= 0.35` akustik eşik).
+- **Yerel Sinyal & Görsel İşleme (SLAM Dışı):** `359-D HSV+HOG+RGB+Hu` + Cosine k-NN görsel çeldirici seçici, `13-coeff MFCC-DTW` akustik benzerlik (`>= 0.30` akustik eşik).
 - **Dış Hazır Algı Omurgası:** `faster-whisper tiny` (`language="es"`, `local_files_only=True`).
 
 ---
@@ -41,5 +41,6 @@ node --check web/static/app.js
 - [docs/requirements_v2.md](docs/requirements_v2.md) — Gereksinimler ve RTM izlenebilirlik matrisi (`FR-01..12`, `NFR-01..06`, `MLR-01..12`)
 - [docs/kademe_1_final_report.md](docs/kademe_1_final_report.md) — Kademe 1 ve 7+7 algoritma benchmark + blind `TEST` raporu
 - [docs/kademe_2_report.md](docs/kademe_2_report.md) — Kademe 2 çok görevli regresyonlar, Apriori kuralları ve 3 parçalı köken raporu
+- [docs/hoca_gereksinim_takibi.md](docs/hoca_gereksinim_takibi.md) — Hocanın 30 maddelik isterleri + ara sınav sonrası geri bildirimlerinin güncel V2 karşılık ve kalan işler tablosu
 - `outputs/v2_diagrams/01..06_*.{svg,png}` — 6 adet mimari ve ML diyagramı
 - `src/build_v2_submission.py` — V2 temiz teslim arşivi (`output/submission/LexiPath_v2_Final.zip`) oluşturucu
