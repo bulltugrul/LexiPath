@@ -314,23 +314,7 @@ class SpeechScorer:
         }
 
 
-    def transcribe_english(self, raw_audio_bytes: bytes) -> dict:
-        """Free English speech -> text for the onboarding interest chat (same offline Whisper model)."""
-        signal = decode_audio_bytes(raw_audio_bytes, SAMPLE_RATE)
-        duration = len(signal) / float(SAMPLE_RATE)
-        rms = float(np.sqrt(np.mean(signal ** 2))) if len(signal) > 0 else 0.0
-        if duration < 0.3 or rms < 0.005:
-            return {'transcript': '', 'duration_sec': round(duration, 3), 'speech_detected': False}
-        model = self.ensure_model_loaded()
-        segments, _ = model.transcribe(
-            signal,
-            language='en',
-            beam_size=3,
-            vad_filter=False,
-            condition_on_previous_text=False,
-        )
-        text = ' '.join(seg.text for seg in segments).strip()
-        return {'transcript': text, 'duration_sec': round(duration, 3), 'speech_detected': bool(text)}
+
 
 def cache_whisper_model(model_size: str = 'tiny'):
     scorer = SpeechScorer(model_size=model_size)

@@ -95,7 +95,7 @@ class TestInterestChatFlow(unittest.TestCase):
         self.assertIn('pictures', res['tutor_reply'])
 
     def test_learner_stores_interest_profile_and_payload_exposes_it(self):
-        msgs = [{'text': 'I spend weekends with my grandparents', 'source': 'voice'}]
+        msgs = [{'text': 'I spend weekends with my grandparents', 'source': 'text'}]
         res = self.client.post(
             '/api/learners', json={'name': 'Chatty', 'topics': ['people'], 'interest_chat': msgs}
         )
@@ -104,7 +104,7 @@ class TestInterestChatFlow(unittest.TestCase):
         self.assertEqual(payload['learner']['interest']['messages'], 1)
         self.assertIn('people', payload['learner']['interest']['suggested_topics'])
         state = self.app.extensions['tutor_store'].get(payload['learner']['id'])
-        self.assertEqual(state['interest']['chat'][0]['source'], 'voice')
+        self.assertEqual(state['interest']['chat'][0]['source'], 'text')
         self.assertEqual(state['interest']['chosen_topics'], ['people'])
 
     def test_learner_without_chat_still_works(self):
@@ -121,19 +121,6 @@ class TestInterestChatFlow(unittest.TestCase):
         self.assertEqual(len(long['turns'][0]['text']), TutorEngine.MAX_CHAT_CHARS)
         self.assertEqual(long['turns'][0]['source'], 'text')
 
-    def test_voice_transcription_route_uses_english_whisper(self):
-        fake = {'transcript': 'I love horses', 'duration_sec': 1.2, 'speech_detected': True}
-        with mock.patch.object(TutorEngine, 'transcribe_interest_audio', return_value=fake) as m:
-            from io import BytesIO
-            res = self.client.post(
-                '/api/interest/transcribe',
-                data={'audio': (BytesIO(b'RIFF....'), 'a.webm')},
-                content_type='multipart/form-data',
-            )
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.get_json()['transcript'], 'I love horses')
-        m.assert_called_once()
-        self.assertEqual(self.client.post('/api/interest/transcribe').status_code, 400)
 
 
 if __name__ == '__main__':

@@ -1,8 +1,8 @@
-"""Supervised interest detection for the onboarding chat (text + voice transcripts).
+"""Supervised interest detection for the onboarding chat (typed text).
 
 Task      : multi-label text classification (supervised).
-Input     : one free-text English learner utterance (typed, or a Whisper transcript of speech).
-Features  : TF-IDF word 1-2 grams  +  TF-IDF character 2-5 grams (robust to typos / ASR noise)
+Input     : one free-text English learner utterance (typed).
+Features  : TF-IDF word 1-2 grams  +  TF-IDF character 2-5 grams (robust to typos)
             +  6 domain-lexicon counts (how many words of each topic's lexicon the text contains;
             the lexicon = English glosses of the 100 catalog words + a short hand-written topic word list).
 Model     : One-vs-Rest Logistic Regression, one binary classifier per catalog topic.
@@ -42,7 +42,7 @@ CHAT_QUESTIONS = [
     "Hi! I'm your Spanish tutor. Before we start, tell me a little about yourself: what do you enjoy doing in your free time?",
     "Imagine you are in a Spanish-speaking country. What would you most like to talk about or do there?",
 ]
-# After the text/voice questions the chat shows the picture board as its last turn (visual modality).
+# After the typed questions the chat shows the picture board as its last turn (visual modality).
 PICTURE_TURN = "Last step: tap \u2661 on the pictures you like below. You can open a picture to look closer."
 
 
