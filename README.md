@@ -32,7 +32,8 @@ node --check web/static/app.js
   - `ElasticNet` (soğuk başlangıç İspanyolca kelime zorluğu, 785 kelime 5-fold CV `ρ=0.365`)
   - `K-Means (k=3)` + `GMM` + `PCA` + `Isolation Forest` (6D davranışsal profilleme) & `Apriori` (`566` eş-hata kuralı, blind `TEST` `1.189×` risk oranı)
 - **Yerel Sinyal & Görsel İşleme (SLAM Dışı):** `359-D HSV+HOG+RGB+Hu` + Cosine k-NN görsel çeldirici seçici, `13-coeff MFCC-DTW` akustik benzerlik (`>= 0.30` akustik eşik).
-- **Dış Hazır Algı Omurgası:** `faster-whisper tiny` (`language="es"`, `local_files_only=True`).
+- **İlgi Sohbeti (Onboarding, ekip yazımı veri):** `TF-IDF (kelime + karakter n-gram) + konu sözlüğü sayımları → One-vs-Rest LogisticRegression` çok etiketli ilgi sınıflandırıcı. Öğrencinin yazdığı ya da söylediği (Whisper `language="en"` transkripti) her cevap 6 konu için olasılık üretir; olasılıklar noisy-OR ile ilgi profiline toplanır ve ≥ %40 olan konular önerilir. Veri: `data/v2/interest_utterances_en.json` (296 cümle) + ayrı `..._holdout.json` (60 cümle); ikisi de gerçek öğrenciden değil, ekip tarafından yazıldı. Metrikler: `outputs/v2_models/interest_model_v2.json` (5-fold CV micro-F1 0.889, holdout 0.904, sözlüksüz ablasyon 0.568, anahtar kelime baz çizgisi holdout 0.505). Yeniden eğitim: `python src/train_interest_model.py`.
+- **Dış Hazır Algı Omurgası:** `faster-whisper tiny` (telaffuz için `language="es"`, ilgi sohbeti için `language="en"`, `local_files_only=True`).
 
 ---
 

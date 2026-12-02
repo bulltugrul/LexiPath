@@ -1,0 +1,136 @@
+{
+  "task": "Supervised multi-label interest classification of onboarding chat utterances (text or Whisper transcript)",
+  "model_version": "interest_tfidf_ovr_lr_v1",
+  "created_utc": "2026-12-02T12:54:08Z",
+  "dataset": {
+    "path": "data/v2/interest_utterances_en.json",
+    "n_utterances": 296,
+    "label_counts": {
+      "animals": 52,
+      "food": 54,
+      "home": 51,
+      "clothing": 50,
+      "people": 56,
+      "travel_objects": 53
+    },
+    "no_topic_utterances": 20,
+    "multi_topic_utterances": 36,
+    "provenance": "Hand-written by the project team (AI-assisted); not collected from real learners."
+  },
+  "input_attributes": [
+    "text (free English sentence)"
+  ],
+  "features": "TF-IDF word 1-2 grams + TF-IDF char_wb 2-5 grams + 6 topic-lexicon counts (FeatureUnion)",
+  "lexicon_note": "Lexicon = catalog English glosses + a short hand-written topic word list in interest_model.TOPIC_LEXICON_EXTRA; part of it was written after looking at CV errors, so the CV score is optimistic. The holdout score is the fairer estimate.",
+  "model": "OneVsRestClassifier(LogisticRegression(class_weight=balanced))",
+  "output_structure": {
+    "probabilities": {
+      "animals": "float [0,1]",
+      "food": "float [0,1]",
+      "home": "float [0,1]",
+      "clothing": "float [0,1]",
+      "people": "float [0,1]",
+      "travel_objects": "float [0,1]"
+    },
+    "detected": "list[topic_id] with p >= threshold"
+  },
+  "threshold": 0.45,
+  "cv": {
+    "scheme": "5-fold shuffled KFold, seed 42",
+    "C_grid_micro_f1": {
+      "1.0": 0.88,
+      "2.0": 0.8824,
+      "4.0": 0.8868,
+      "8.0": 0.8889
+    },
+    "selected_C": 8.0
+  },
+  "model_oof_scores": {
+    "micro_f1": 0.8889,
+    "macro_f1": 0.8928,
+    "micro_precision": 0.8793,
+    "micro_recall": 0.8987,
+    "subset_accuracy": 0.777,
+    "hamming_loss": 0.04,
+    "per_topic_f1": {
+      "animals": 0.9703,
+      "food": 0.9245,
+      "home": 0.9307,
+      "clothing": 0.9,
+      "people": 0.7769,
+      "travel_objects": 0.8545
+    }
+  },
+  "ablation_no_lexicon": {
+    "selected_C": 1.0,
+    "scores": {
+      "micro_f1": 0.5677,
+      "macro_f1": 0.5686,
+      "micro_precision": 0.5931,
+      "micro_recall": 0.5443,
+      "subset_accuracy": 0.375,
+      "hamming_loss": 0.1475,
+      "per_topic_f1": {
+        "animals": 0.4731,
+        "food": 0.4615,
+        "home": 0.6737,
+        "clothing": 0.6667,
+        "people": 0.6034,
+        "travel_objects": 0.5333
+      }
+    }
+  },
+  "keyword_baseline_scores": {
+    "micro_f1": 0.5837,
+    "macro_f1": 0.5765,
+    "micro_precision": 0.9067,
+    "micro_recall": 0.4304,
+    "subset_accuracy": 0.4155,
+    "hamming_loss": 0.1092,
+    "per_topic_f1": {
+      "animals": 0.716,
+      "food": 0.4348,
+      "home": 0.7317,
+      "clothing": 0.6265,
+      "people": 0.3784,
+      "travel_objects": 0.5714
+    }
+  },
+  "holdout": {
+    "path": "data/v2/interest_utterances_en_holdout.json",
+    "n_utterances": 60,
+    "model_scores": {
+      "micro_f1": 0.9037,
+      "macro_f1": 0.9027,
+      "micro_precision": 0.9531,
+      "micro_recall": 0.8592,
+      "subset_accuracy": 0.7833,
+      "hamming_loss": 0.0361,
+      "per_topic_f1": {
+        "animals": 0.8889,
+        "food": 0.8571,
+        "home": 1.0,
+        "clothing": 0.9524,
+        "people": 0.75,
+        "travel_objects": 0.9677
+      }
+    },
+    "keyword_baseline_scores": {
+      "micro_f1": 0.5053,
+      "macro_f1": 0.5141,
+      "micro_precision": 1.0,
+      "micro_recall": 0.338,
+      "subset_accuracy": 0.3333,
+      "hamming_loss": 0.1306,
+      "per_topic_f1": {
+        "animals": 0.8,
+        "food": 0.5,
+        "home": 0.4615,
+        "clothing": 0.6667,
+        "people": 0.2353,
+        "travel_objects": 0.4211
+      }
+    }
+  },
+  "baseline_description": "Predict a topic when the utterance contains an English gloss of one of its catalog words (no ML)."
+}

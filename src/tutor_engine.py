@@ -46,6 +46,13 @@ from profiles_v2 import (
     score_unsupervised_profile,
 )
 from speech_scoring import SpeechScorer
+from interest_model import (
+    CHAT_QUESTIONS,
+    InterestModel,
+    aggregate_profile,
+    suggest_topics,
+    tutor_reply,
+)
 from temporal_features import (
     HGB_ALL_COLS,
     MODEL_VERSION,
@@ -119,6 +126,7 @@ class TutorEngine:
             for wid, w in self._v2_words.items()
         }
         self._speech_scorer: SpeechScorer | None = None
+        self.interest_model = InterestModel.load(ROOT / 'outputs/v2_models/interest_model_v2.joblib')
 
         assert len(self.words) == 100
         assert len(self.topics) == 6
@@ -148,7 +156,58 @@ class TutorEngine:
         elapsed_real = max(0.0, (cur_now - float(state['created_at'])) / 86400.0)
         return max(prior_day, elapsed_real + offset)
 
-    def new_learner(self, name: str, topics: list[str]) -> dict:
+    # ------------------------------------------------------------------
+    # Onboarding interest chat (supervised interest classifier)
+    # ------------------------------------------------------------------
+    MAX_CHAT_MESSAGES = 8
+    MAX_CHAT_CHARS = 400
+
+    def _clean_chat(self, messages) -> list[dict]:
+        if not isinstance(messages, list):
+            raise TutorError('Chat messages must be a list.')
+        if len(messages) > self.MAX_CHAT_MESSAGES:
+            raise TutorError(f'At most {self.MAX_CHAT_MESSAGES} chat messages are allowed.')
+        out = []
+        for m in messages:
+            if not isinstance(m, dict) or not isinstance(m.get('text'), str):
+                raise TutorError('Each chat message needs a text field.')
+            text = m['text'].strip()[: self.MAX_CHAT_CHARS]
+            if not text:
+                continue
+            source = m.get('source') if m.get('source') in ('text', 'voice') else 'text'
+            out.append({'text': text, 'source': source})
+        return out
+
+    def analyze_interest_chat(self, messages) -> dict:
+        """Run the interest classifier on every learner message and build the running interest profile."""
+        chat = self._clean_chat(messages)
+        topic_ids = list(self._v2_topics)
+        turns = []
+        for m in chat:
+            pred = self.interest_model.predict(m['text'])
+            turns.append({**m, 'probabilities': pred['probabilities'], 'detected': pred['detected']})
+        profile = aggregate_profile([t['probabilities'] for t in turns], topic_ids)
+        suggested = suggest_topics(profile)
+        titles = {tid: t['title'] for tid, t in self._v2_topics.items()}
+        next_index = len(turns)
+        done = next_index >= len(CHAT_QUESTIONS)
+        last_detected = turns[-1]['detected'] if turns else []
+        reply = tutor_reply(last_detected, titles, next_index, suggested) if turns else CHAT_QUESTIONS[0]
+        return {
+            'model_version': self.interest_model.version,
+            'turns': turns,
+            'profile': profile,
+            'suggested_topics': suggested,
+            'tutor_reply': reply,
+            'question_index': min(next_index, len(CHAT_QUESTIONS)),
+            'total_questions': len(CHAT_QUESTIONS),
+            'done': done,
+        }
+
+    def transcribe_interest_audio(self, raw_audio_bytes: bytes) -> dict:
+        return self.speech_scorer.transcribe_english(raw_audio_bytes)
+
+    def new_learner(self, name: str, topics: list[str], interest_chat=None) -> dict:
         selected = list(dict.fromkeys(topics))
         if not selected or any(topic not in self._v2_topics for topic in selected):
             raise TutorError('Please select at least one Spanish learning topic.')
@@ -172,7 +231,19 @@ class TutorEngine:
             'session': None,
             'feedback': None,
             'stage': 'question',
+            'interest': None,
         }
+        if interest_chat:
+            analysis = self.analyze_interest_chat(interest_chat)
+            if analysis['turns']:
+                state['interest'] = {
+                    'model_version': analysis['model_version'],
+                    'chat': analysis['turns'],
+                    'profile': analysis['profile'],
+                    'suggested_topics': analysis['suggested_topics'],
+                    'chosen_topics': selected,
+                    'created_at': state['created_at'],
+                }
         self.start_session(state, diagnostic=True)
         return state
 
@@ -374,6 +445,7 @@ class TutorEngine:
         state.setdefault('visual_attempts', [])
         state.setdefault('visual_review_queue', [])
         state.setdefault('assisted_review_queue', [])
+        state.setdefault('interest', None)
 
         session = state.get('session')
         if session and session.get('kind') == 'practice' and not session.get('round_plan'):
@@ -1400,6 +1472,15 @@ class TutorEngine:
                 'topics': state['topics'],
                 'demo_time_offset_days': float(state.get('demo_time_offset_days', 0.0)),
                 'demo_sandbox_active': bool(state.get('is_demo_sandbox', False)),
+                'interest': (
+                    {
+                        'profile': copy.deepcopy(state['interest']['profile']),
+                        'suggested_topics': list(state['interest']['suggested_topics']),
+                        'messages': len(state['interest']['chat']),
+                    }
+                    if state.get('interest')
+                    else None
+                ),
             },
             'intro_card': copy.deepcopy(state.get('intro_card')) if state.get('stage') == 'intro' else None,
             'visual': visual,

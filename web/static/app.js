@@ -37,6 +37,7 @@ const appState = {
   activeRecorder: null,
   recordedChunks: [],
   busy: false,
+  chat: null,
 };
 
 function esc(value) {
@@ -204,6 +205,220 @@ function cumulativeChartSvg(chart) {
  * Screens
  * ------------------------------------------------------------------------- */
 
+/* -------------------------------------------------------------------------
+ * Onboarding interest chat (text + voice) — supervised interest classifier
+ * ------------------------------------------------------------------------- */
+
+function freshChatState() {
+  return {
+    messages: [],        // [{text, source}] learner messages sent to the server
+    log: [],             // [{role: 'tutor'|'learner', text, source?, detected?}]
+    analysis: null,      // last /api/interest/analyze response
+    recorder: null,
+    chunks: [],
+    status: '',
+    started: false,
+  };
+}
+
+function topicTitle(id) {
+  const t = appState.catalog?.topics?.find((x) => x.id === id);
+  return t ? t.title : id;
+}
+
+function interestBarsHtml(profile) {
+  const topics = appState.catalog ? appState.catalog.topics : [];
+  const suggested = new Set(appState.chat.analysis?.suggested_topics || []);
+  return topics.map((t) => {
+    const v = Number(profile?.[t.id] || 0);
+    return `
+      <div class="interest-row ${suggested.has(t.id) ? 'is-suggested' : ''}">
+        <span class="interest-name">${esc(t.title)}</span>
+        <span class="interest-track"><span class="interest-fill" style="width:${Math.round(v * 100)}%"></span></span>
+        <span class="interest-val">${pct(v)}</span>
+      </div>`;
+  }).join('');
+}
+
+async function startInterestChat() {
+  const chat = appState.chat;
+  if (chat.started) return;
+  chat.started = true;
+  try {
+    const first = await apiJson('/api/interest/start');
+    chat.analysis = first;
+    chat.log.push({ role: 'tutor', text: first.tutor_reply });
+  } catch (err) {
+    showError(err.message);
+  }
+  renderInterestChat();
+}
+
+async function sendInterestMessage(text, source) {
+  const chat = appState.chat;
+  const clean = (text || '').trim();
+  if (!clean || appState.busy) return;
+  appState.busy = true;
+  chat.messages.push({ text: clean, source });
+  chat.log.push({ role: 'learner', text: clean, source });
+  chat.status = 'Thinking…';
+  renderInterestChat();
+  try {
+    const res = await apiJson('/api/interest/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ messages: chat.messages }),
+    });
+    chat.analysis = res;
+    const lastTurn = res.turns[res.turns.length - 1];
+    if (lastTurn) chat.log[chat.log.length - 1].detected = lastTurn.detected;
+    chat.log.push({ role: 'tutor', text: res.tutor_reply });
+    if (res.done && res.suggested_topics.length) {
+      appState.selectedTopics = new Set(res.suggested_topics);
+    }
+  } catch (err) {
+    chat.messages.pop();
+    chat.log.pop();
+    showError(err.message);
+  } finally {
+    chat.status = '';
+    appState.busy = false;
+    renderInterestChat();
+  }
+}
+
+function renderInterestChat() {
+  setSidebarStep('topics', []);
+  syncNavButtons();
+  const chat = appState.chat;
+  const screen = document.getElementById('screen');
+  const analysis = chat.analysis;
+  const done = Boolean(analysis?.done);
+  const asked = analysis ? Math.min(analysis.question_index + (done ? 0 : 1), analysis.total_questions) : 1;
+
+  const logHtml = chat.log.map((m) => {
+    if (m.role === 'tutor') {
+      return `<div class="chat-msg tutor"><span class="chat-avatar" aria-hidden="true">L</span><p>${esc(m.text)}</p></div>`;
+    }
+    const tags = (m.detected || []).map((d) => `<span class="soft-pill">${esc(topicTitle(d))}</span>`).join('');
+    return `
+      <div class="chat-msg learner">
+        <p>${m.source === 'voice' ? '<span class="chat-source" title="Spoken, transcribed offline by Whisper">🎤</span> ' : ''}${esc(m.text)}</p>
+        ${m.detected ? `<div class="chat-tags">${tags || '<small>no clear topic</small>'}</div>` : ''}
+      </div>`;
+  }).join('');
+
+  const suggested = analysis?.suggested_topics || [];
+  screen.innerHTML = `
+    <p class="eyebrow">Step 1 · Getting to know you</p>
+    <h1>Tell your tutor what you enjoy</h1>
+    <p class="lead">
+      Answer ${analysis ? analysis.total_questions : 3} short questions by typing or speaking (English).
+      A supervised <code>TF-IDF + Logistic Regression</code> interest classifier reads each answer, and your
+      interest profile on the right decides which Spanish topics are suggested to you.
+    </p>
+    <div class="chat-layout">
+      <section class="panel chat-panel" aria-label="Interest chat">
+        <div class="chat-log" id="chat-log" aria-live="polite">${logHtml}</div>
+        ${chat.status ? `<p class="hint">${esc(chat.status)}</p>` : ''}
+        ${done ? `
+          <div class="action-row">
+            <button type="button" class="primary-button" id="chat-continue">Continue to topics${suggested.length ? ` (${suggested.length} suggested)` : ''}</button>
+            <button type="button" class="secondary-button" id="chat-more">Tell me more</button>
+          </div>` : `
+          <form class="chat-input-row" id="chat-form">
+            <input id="chat-input" type="text" maxlength="400" autocomplete="off" placeholder="Type your answer…" aria-label="Your answer">
+            <button type="submit" class="primary-button">Send</button>
+            <button type="button" class="secondary-button" id="chat-mic">${chat.recorder ? '■ Stop' : '🎤 Speak'}</button>
+          </form>
+          <p class="hint">Question ${asked} of ${analysis ? analysis.total_questions : 3} ·
+            <button type="button" class="link-button" id="chat-skip">Skip and choose topics myself</button></p>`}
+      </section>
+      <aside class="panel interest-panel" aria-label="Your interest profile">
+        <h2 class="section-heading">Your interest profile</h2>
+        <p class="small-copy">Noisy-OR of the classifier's per-message topic probabilities. Topics at 40% or more are suggested.</p>
+        <div class="interest-bars">${interestBarsHtml(analysis?.profile)}</div>
+      </aside>
+    </div>`;
+
+  const logEl = document.getElementById('chat-log');
+  if (logEl) logEl.scrollTop = logEl.scrollHeight;
+
+  document.getElementById('chat-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    sendInterestMessage(document.getElementById('chat-input').value, 'text');
+  });
+  const input = document.getElementById('chat-input');
+  if (input && !appState.busy) input.focus();
+
+  document.getElementById('chat-skip')?.addEventListener('click', () => {
+    appState.view = 'onboarding';
+    renderOnboarding();
+  });
+  document.getElementById('chat-continue')?.addEventListener('click', () => {
+    appState.view = 'onboarding';
+    renderOnboarding();
+  });
+  document.getElementById('chat-more')?.addEventListener('click', () => {
+    // Allow extra free-form messages after the scripted questions (server caps the total).
+    chat.analysis = { ...chat.analysis, done: false };
+    chat.log.push({ role: 'tutor', text: 'Sure! What else do you enjoy?' });
+    renderInterestChat();
+  });
+
+  document.getElementById('chat-mic')?.addEventListener('click', async () => {
+    if (chat.recorder) {
+      if (chat.recorder.rec.state === 'recording') chat.recorder.rec.stop();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showError('Microphone capture is unavailable in this browser; please type your answer.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const rec = new MediaRecorder(stream);
+      chat.chunks = [];
+      chat.recorder = { rec, stream };
+      rec.ondataavailable = (e) => { if (e.data.size > 0) chat.chunks.push(e.data); };
+      rec.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        chat.recorder = null;
+        const blob = new Blob(chat.chunks, { type: rec.mimeType || 'audio/webm' });
+        const fd = new FormData();
+        fd.append('audio', blob, 'interest.webm');
+        chat.status = 'Transcribing your voice offline with Whisper…';
+        renderInterestChat();
+        try {
+          const res = await apiJson('/api/interest/transcribe', { method: 'POST', body: fd });
+          chat.status = '';
+          if (!res.transcript) {
+            showError('I could not hear any speech. Please try again or type your answer.');
+            renderInterestChat();
+            return;
+          }
+          await sendInterestMessage(res.transcript, 'voice');
+        } catch (err) {
+          chat.status = '';
+          showError(err.message);
+          renderInterestChat();
+        }
+      };
+      rec.start();
+      chat.status = 'Recording… speak in English, then press Stop.';
+      renderInterestChat();
+    } catch (err) {
+      showError(`Microphone access error: ${err.message}`);
+    }
+  });
+}
+
+function openNewLearnerFlow() {
+  appState.chat = freshChatState();
+  appState.view = 'chat';
+  renderInterestChat();
+  startInterestChat();
+}
+
 function renderOnboarding() {
   setSidebarStep('topics', []);
   syncNavButtons();
@@ -233,9 +448,22 @@ function renderOnboarding() {
       <button type="button" class="secondary-button" id="resume-btn">Open Learner</button>
     </div>` : '';
 
+  const suggestedFromChat = appState.chat?.analysis?.suggested_topics || [];
+  const chatBanner = appState.chat?.messages?.length ? `
+    <div class="hint-banner chat-banner">
+      <span>${suggestedFromChat.length
+        ? `Suggested from our chat: <strong>${suggestedFromChat.map((t) => esc(topicTitle(t))).join(', ')}</strong>. They are pre-selected; change anything you like.`
+        : 'Our chat did not show a clear favourite, so please pick the topics you like.'}</span>
+      <button type="button" class="link-button" id="back-to-chat">Back to chat</button>
+    </div>` : `
+    <div class="hint-banner chat-banner">
+      <span>Not sure what to pick?</span> <button type="button" class="link-button" id="back-to-chat">Chat with the tutor first</button>
+    </div>`;
+
   screen.innerHTML = `
     <p class="eyebrow">English → Spanish Multimodal Tutor</p>
     <h1>Choose your Spanish topics</h1>
+    ${chatBanner}
     <p class="lead">
       Start with a 12-question baseline across your selected themes, then enter adaptive 6-slot rounds combining
       <strong>Write</strong>, <strong>Listen</strong>, <strong>Speak</strong>, and <strong>Visual Match</strong> powered by
@@ -288,6 +516,7 @@ function renderOnboarding() {
         body: JSON.stringify({
           name: document.getElementById('learner-name').value || 'Learner',
           topics: Array.from(appState.selectedTopics),
+          interest_chat: appState.chat?.messages || [],
         }),
       });
       localStorage.setItem(STORAGE_KEY, payload.learner.id);
@@ -298,6 +527,15 @@ function renderOnboarding() {
       showError(err.message);
     } finally {
       appState.busy = false;
+    }
+  });
+
+  document.getElementById('back-to-chat')?.addEventListener('click', () => {
+    if (appState.chat?.started) {
+      appState.view = 'chat';
+      renderInterestChat();
+    } else {
+      openNewLearnerFlow();
     }
   });
 
@@ -1113,15 +1351,15 @@ async function openHowItWorks() {
 async function boot() {
   document.getElementById('how-button').addEventListener('click', openHowItWorks);
   document.getElementById('home-button').addEventListener('click', () => {
-    appState.view = appState.data ? 'tutor' : 'onboarding';
+    appState.view = appState.data ? 'tutor' : (appState.chat?.started ? 'chat' : 'onboarding');
     if (appState.data) renderTutor();
+    else if (appState.view === 'chat') renderInterestChat();
     else renderOnboarding();
   });
   document.getElementById('new-button').addEventListener('click', () => {
     localStorage.removeItem(STORAGE_KEY);
     appState.data = null;
-    appState.view = 'onboarding';
-    renderOnboarding();
+    openNewLearnerFlow();
   });
 
   try {
@@ -1140,8 +1378,12 @@ async function boot() {
         localStorage.removeItem(STORAGE_KEY);
       }
     }
-    appState.view = 'onboarding';
-    renderOnboarding();
+    if (appState.learners.length) {
+      appState.view = 'onboarding';
+      renderOnboarding();
+    } else {
+      openNewLearnerFlow();
+    }
   } catch (err) {
     showError(`Startup error: ${err.message}`);
   }

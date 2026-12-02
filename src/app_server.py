@@ -71,6 +71,7 @@ def create_app(db_path=None):
                 'pca',
                 'isolation_forest',
                 'cv_cosine_knn',
+                'tfidf_ovr_logreg_interest',
             ],
             'external_perception_backbone': 'faster-whisper-tiny (zero-shot Spanish ASR) + MFCC-DTW',
             'modalities': list(ALL_MODALITIES),
@@ -113,9 +114,30 @@ def create_app(db_path=None):
             raise TutorError('Please choose at least one topic.')
         if not isinstance(data.get('name', ''), str):
             raise TutorError('Learner name must be a text string.')
-        state = engine.new_learner(data.get('name'), data['topics'])
+        state = engine.new_learner(data.get('name'), data['topics'], data.get('interest_chat'))
         store.create(state)
         return jsonify(engine.payload(state)), 201
+
+    # Onboarding interest chat: text messages and voice (English Whisper transcript)
+    @app.get('/api/interest/start')
+    def interest_start():
+        return jsonify(engine.analyze_interest_chat([]))
+
+    @app.post('/api/interest/analyze')
+    def interest_analyze():
+        data = body()
+        return jsonify(engine.analyze_interest_chat(data.get('messages', [])))
+
+    @app.post('/api/interest/transcribe')
+    def interest_transcribe():
+        upload = request.files.get('audio')
+        if not upload:
+            raise TutorError('Provide a recorded audio file.')
+        try:
+            result = engine.transcribe_interest_audio(upload.read())
+        except RuntimeError as exc:
+            raise TutorError(f'Voice input unavailable: {exc}') from exc
+        return jsonify(result)
 
     @app.get('/api/learners/<learner_id>')
     def learner(learner_id):
