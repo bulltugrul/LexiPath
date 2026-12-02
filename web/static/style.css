@@ -281,3 +281,5 @@ h3{font-size:16px;margin:0 0 10px}
 .board-zoom-card img{width:100%;max-height:320px;object-fit:contain}
 .board-zoom-card p{font-weight:600;margin:10px 0}
 .board-zoom-card .action-row{justify-content:center}
+
+.interest-check{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:14px 0;padding:12px 14px;border-radius:10px;background:var(--teal-soft);font-size:14px}

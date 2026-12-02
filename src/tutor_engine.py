@@ -95,6 +95,13 @@ def exercise_from_attempt(attempt, index, word_key=None):
     }
 
 
+INTEREST_TOPIC_WEIGHT = 0.20     # utility bonus per unit of (topic interest - mean interest of chosen topics)
+INTEREST_FAVOURITE_BONUS = 0.15  # word whose picture the learner liked on the picture board
+INTEREST_NEIGHBOUR_BONUS = 0.05  # word visually close (CV k-NN, same topic) to a liked picture
+INTEREST_CHECK_EVERY = 4         # ask "enjoying <topic>?" after every N practice answers
+INTEREST_LEARNING_RATE = 0.3     # online update step for in-practice like/dislike answers
+
+
 class TutorEngine:
     def __init__(self):
         # Load v2 100-word EN->ES catalog & models (streamlined V2 runtime)
@@ -560,13 +567,112 @@ class TutorEngine:
             'word_counts': {},
             'wrong_counts': {},
             'answers': [],
-            'plan': build_diagnostic_plan(self.catalog, state['topics']) if diagnostic else None,
+            'plan': build_diagnostic_plan(self.catalog, self._topics_by_interest(state)) if diagnostic else None,
             'round_plan': round_plan,
         }
         state['feedback'] = None
         state['intro_card'] = None
         state['stage'] = 'question'
         self.prepare_question(state)
+
+    # ------------------------------------------------------------------
+    # Interest-aware selection
+    # ------------------------------------------------------------------
+    def _interest_profile(self, state: dict) -> dict | None:
+        interest = state.get('interest')
+        return interest.get('profile') if interest else None
+
+    def _topics_by_interest(self, state: dict) -> list[str]:
+        """Chosen topics, most interesting first (stable for ties), so the diagnostic opens with them."""
+        profile = self._interest_profile(state)
+        if not profile:
+            return list(state['topics'])
+        order = {t: i for i, t in enumerate(state['topics'])}
+        return sorted(state['topics'], key=lambda t: (-float(profile.get(t, 0.0)), order[t]))
+
+    def _favourite_neighbours(self, state: dict) -> set[str]:
+        """Top-3 same-topic CV k-NN neighbours of each liked picture."""
+        favs = set((state.get('interest') or {}).get('favourite_words') or [])
+        out = set()
+        for fav in favs:
+            for nb in (self.vision_bundle['neighbors'].get(fav) or {}).get('same_topic', [])[:3]:
+                if nb['word_id'] not in favs:
+                    out.add(nb['word_id'])
+        return out
+
+    def interest_bonus(self, state: dict, word: dict, neighbours: set[str] | None = None) -> dict:
+        """Utility bonus that nudges selection toward the learner's interests (never dominates recall needs)."""
+        profile = self._interest_profile(state)
+        if not profile:
+            return {'total': 0.0, 'topic': 0.0, 'favourite': 0.0, 'neighbour': 0.0}
+        chosen = state['topics']
+        mean = sum(float(profile.get(t, 0.0)) for t in chosen) / max(1, len(chosen))
+        topic_part = INTEREST_TOPIC_WEIGHT * (float(profile.get(word['topic_id'], 0.0)) - mean)
+        favs = set((state.get('interest') or {}).get('favourite_words') or [])
+        fav_part = INTEREST_FAVOURITE_BONUS if word['id'] in favs else 0.0
+        if neighbours is None:
+            neighbours = self._favourite_neighbours(state)
+        nb_part = INTEREST_NEIGHBOUR_BONUS if word['id'] in neighbours else 0.0
+        return {
+            'total': round(topic_part + fav_part + nb_part, 6),
+            'topic': round(topic_part, 6),
+            'favourite': fav_part,
+            'neighbour': nb_part,
+        }
+
+    def interest_check_due(self, state: dict) -> dict | None:
+        """After every few practice answers, ask whether the learner enjoys the current word's topic."""
+        session = state.get('session') or {}
+        feedback = state.get('feedback')
+        if session.get('kind') != 'practice' or state.get('stage') != 'feedback' or not feedback:
+            return None
+        word = self._v2_words.get(feedback.get('expected')) or self.words.get(feedback.get('expected'))
+        if not word:
+            return None
+        answered = len(session.get('answers', []))
+        if answered == 0 or answered % INTEREST_CHECK_EVERY != 0:
+            return None
+        checks = (state.get('interest') or {}).get('checks', [])
+        if any(c.get('session_id') == session.get('id') and c.get('answer_index') == answered for c in checks):
+            return None
+        topic = word['topic_id']
+        return {'topic': topic, 'title': self.topics[topic]['title'], 'answer_index': answered}
+
+    def record_interest_feedback(self, state: dict, topic: str, liked: bool) -> None:
+        due = self.interest_check_due(state)
+        if not due or due['topic'] != topic:
+            raise TutorError('No interest question is open for this topic.')
+        interest = state.get('interest')
+        if not interest:
+            interest = state['interest'] = {
+                'model_version': self.interest_model.version,
+                'modalities': [],
+                'chat': [],
+                'chat_profile': None,
+                'visual': [],
+                'visual_profile': None,
+                'attention_model': None,
+                'favourite_words': [],
+                'profile': {t: (0.5 if t in state['topics'] else 0.0) for t in self._v2_topics},
+                'suggested_topics': [],
+                'chosen_topics': list(state['topics']),
+                'created_at': state['created_at'],
+            }
+        if 'in_practice' not in interest['modalities']:
+            interest['modalities'].append('in_practice')
+        before = float(interest['profile'].get(topic, 0.0))
+        target = 1.0 if liked else 0.1
+        after = round(before + INTEREST_LEARNING_RATE * (target - before), 4)
+        interest['profile'][topic] = after
+        interest.setdefault('checks', []).append({
+            'session_id': state['session']['id'],
+            'answer_index': due['answer_index'],
+            'topic': topic,
+            'liked': bool(liked),
+            'before': round(before, 4),
+            'after': after,
+            'day': round(self.effective_day(state), 4),
+        })
 
     def _select_practice_candidate(self, state: dict, session: dict, slot: dict) -> tuple[dict, str, dict, dict, str]:
         mode = slot['format']
@@ -618,6 +724,7 @@ class TutorEngine:
         co_recs = get_co_error_recommendations(missed_keys, self.apriori_rules, cand_keys)
 
         ranked = []
+        fav_neighbours = self._favourite_neighbours(state)
         for w in pool:
             sc = scores[w['id']]
             in_vq = w['id'] in visual_queue
@@ -635,7 +742,10 @@ class TutorEngine:
             )
             assisted_bonus = 0.15 if in_aq else 0.0
             util['assisted_followup_bonus'] = assisted_bonus
-            util['total'] = round(float(util['total']) + assisted_bonus, 6)
+            ib = self.interest_bonus(state, w, fav_neighbours)
+            util['interest_bonus'] = ib['total']
+            util['interest_detail'] = ib
+            util['total'] = round(float(util['total']) + assisted_bonus + ib['total'], 6)
             ranked.append((util['total'], w['id'], w, sc, util, in_vq, in_aq, co_rule))
 
         # Maximize utility, breaking ties deterministically on word_id
@@ -651,6 +761,14 @@ class TutorEngine:
             in_aq=in_aq,
             co_rule=co_rule,
         )
+        ib = util.get('interest_detail') or {}
+        if ib.get('favourite'):
+            reason = f"Interest match (+{ib['total']:.2f}): you liked this picture on the picture board. " + reason
+        elif ib.get('total', 0.0) >= 0.03:
+            reason = (
+                f"Interest match (+{ib['total']:.2f}): {self.topics[word['topic_id']]['title']} "
+                "is one of your favourite topics. " + reason
+            )
         return word, mode, sc, util, reason, co_rule
 
     @staticmethod
@@ -1523,6 +1641,7 @@ class TutorEngine:
                         'suggested_topics': list(state['interest']['suggested_topics']),
                         'messages': len(state['interest']['chat']),
                         'pictures_liked': len(state['interest'].get('favourite_words', [])),
+                        'checks': len(state['interest'].get('checks', [])),
                         'modalities': list(state['interest'].get('modalities', ['text_voice'])),
                     }
                     if state.get('interest')
@@ -1537,6 +1656,7 @@ class TutorEngine:
                 'profile_dims': len(PROFILE_DIMS),
                 'models': ['hist_gradient_boosting', 'extended_hlr', 'kmeans_3', 'gmm', 'pca', 'isolation_forest'],
             },
+            'interest_check': self.interest_check_due(state),
             'notice': state.get('model_update_notice'),
             'stage': state['stage'],
             'diagnostic_complete': state['diagnostic_complete'],

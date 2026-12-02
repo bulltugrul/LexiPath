@@ -159,6 +159,16 @@ def create_app(db_path=None):
         state = _change_active_state(learner_id, lambda s: engine.complete_intro(s, data.get('question_id')))
         return jsonify(engine.payload(state))
 
+    @app.post('/api/learners/<learner_id>/interest-feedback')
+    def interest_feedback(learner_id):
+        data = body()
+        if not isinstance(data.get('topic'), str) or not isinstance(data.get('liked'), bool):
+            raise TutorError('Provide topic (text) and liked (true/false).')
+        state = _change_active_state(
+            learner_id, lambda s: engine.record_interest_feedback(s, data['topic'], data['liked'])
+        )
+        return jsonify(engine.payload(state))
+
     @app.post('/api/learners/<learner_id>/hint')
     def hint(learner_id):
         data = body()

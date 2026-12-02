@@ -201,3 +201,84 @@ class TestVisualInterest(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
         weird = self.engine.analyze_visual_interest([{'word_id': self.engine.visual_board[0], 'dwell_ms': 'nan'}])
         self.assertEqual(weird['pictures'][0]['dwell_ms'], 0.0)
+
+
+class TestInterestAwareSelection(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = TutorEngine()
+
+    def _step(self, state, rnd, fav=None):
+        e = self.engine
+        if state['stage'] == 'intro':
+            e.complete_intro(state)
+        elif state['stage'] == 'feedback':
+            due = e.interest_check_due(state)
+            if due and fav:
+                e.record_interest_feedback(state, due['topic'], due['topic'] == fav)
+            e.next_step(state)
+        elif state['session']['completed']:
+            e.start_session(state)
+        else:
+            p = state['session']['pending']
+            w = e.words[p['word_id']]
+            if p['format'] in ('reverse_translate', 'listen'):
+                e.answer(state, p['id'], w['target_word'] if rnd.random() < 0.7 else 'xx')
+            else:
+                e.answer(state, p['id'], None, dont_know=True)
+
+    def test_no_interest_means_no_bonus(self):
+        state = self.engine.new_learner('Plain', ['animals', 'food'])
+        word = self.engine.words['gato']
+        self.assertEqual(self.engine.interest_bonus(state, word)['total'], 0.0)
+        self.assertIsNone(self.engine.payload(state)['interest_check'])
+
+    def test_topic_and_favourite_bonuses(self):
+        e = self.engine
+        signals = [{'word_id': 'perro', 'liked': True, 'dwell_ms': 900}]
+        state = e.new_learner('Pets', ['animals', 'food'], [{'text': 'I adore my dog and horses'}], signals)
+        dog, cat, bread = e.words['perro'], e.words['gato'], e.words['pan']
+        self.assertGreater(e.interest_bonus(state, cat)['topic'], 0.0)
+        self.assertLess(e.interest_bonus(state, bread)['topic'], 0.0)
+        self.assertEqual(e.interest_bonus(state, dog)['favourite'], 0.15)
+        self.assertEqual(e.interest_bonus(state, cat)['neighbour'], 0.05)  # gato is perro's closest picture
+        # Diagnostic opens with the favourite topic.
+        first = state['session']['plan'][0]['word_id']
+        self.assertEqual(e.words[first]['topic_id'], 'animals')
+
+    def test_practice_leans_toward_favourite_topic(self):
+        import random
+        e = self.engine
+        shares = {}
+        for fav in (None, 'home'):
+            rnd = random.Random(1)
+            msgs = [{'text': 'I love decorating my apartment'}] if fav else None
+            state = e.new_learner('Sim', ['animals', 'food', 'home'], msgs)
+            for _ in range(250):
+                self._step(state, rnd, fav)
+            diag = state['attempts'][0]['session_id']
+            prac = [a for a in state['attempts'] if a['session_id'] != diag]
+            shares[fav] = sum(e.words[a['word_id']]['topic_id'] == 'home' for a in prac) / len(prac)
+        self.assertGreater(shares['home'], shares[None] + 0.08)
+        self.assertLess(shares['home'], 0.8)  # interest nudges, it does not take over
+
+    def test_in_practice_interest_check_updates_profile_once(self):
+        import random
+        e = self.engine
+        state = e.new_learner('Checks', ['animals', 'food'])
+        rnd = random.Random(3)
+        due = None
+        for _ in range(200):
+            due = e.interest_check_due(state)
+            if due:
+                break
+            self._step(state, rnd)
+        self.assertIsNotNone(due)
+        self.assertEqual(len(state['session']['answers']) % 4, 0)
+        e.record_interest_feedback(state, due['topic'], True)
+        interest = state['interest']
+        self.assertEqual(interest['modalities'], ['in_practice'])
+        self.assertAlmostEqual(interest['profile'][due['topic']], 0.65)
+        self.assertIsNone(e.interest_check_due(state))
+        with self.assertRaises(TutorError):
+            e.record_interest_feedback(state, due['topic'], False)
