@@ -346,11 +346,11 @@ class TestSpeechCalibrationAndDemoClock(unittest.TestCase):
                 probs.append(p['p_correct'])
                 tails.append(p['hlr_tail_extrapolated'])
 
-            # For dt <= 7d, raw HistGBDT is untouched (no tail extrapolation)
+            # Inside the SLAM training range (gaps up to 28 days) raw HistGBDT is used as is
             self.assertFalse(tails[0])
             self.assertFalse(tails[1])
-            # Beyond 7d tree horizon (+15d, +29d), HLR tail decay engages and continues decaying
-            self.assertTrue(tails[2])
+            self.assertFalse(tails[2])
+            # Beyond the 28-day training range (+29d) the HLR extrapolation engages and keeps decaying
             self.assertTrue(tails[3])
             self.assertGreater(probs[2], probs[3])
 

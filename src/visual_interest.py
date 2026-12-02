@@ -23,9 +23,11 @@ from sklearn.mixture import GaussianMixture
 
 BOARD_PER_TOPIC = 2
 LIKE_WEIGHT = 1.0
-ENGAGED_WEIGHT = 0.5
-FALLBACK_ENGAGED_MS = 2500.0   # used when there is too little dwell data to fit the mixture
-MIN_DWELL_SPREAD = 0.25        # log-ms std below which all pictures count as one attention level
+# Looking longer is a weak, unvalidated signal: two "engaged" pictures of a topic give 0.35 * 0.8 = 0.28
+# after fusion, below the 0.40 suggest threshold, so dwell time alone never suggests a topic; likes do.
+ENGAGED_WEIGHT = 0.35
+MIN_DWELL_SPREAD = 0.25        # log-ms std below which all pictures count as one attention level (none engaged)
+MIN_COMPONENT_GAP = 1.0        # engaged and glanced components must be this many pooled std apart
 MAX_DWELL_MS = 60_000.0
 
 
@@ -76,22 +78,42 @@ def clean_signals(signals, allowed_ids: set[str]) -> list[dict]:
 
 def engagement_labels(dwell_ms: list[float]) -> tuple[list[bool], dict]:
     """Return engaged flags per picture and a description of how they were decided."""
+    """Engagement is relative to the learner's own looking times (2-component GMM on log dwell).
+
+    Robustness rules: very long looks are capped at 10x the median look before fitting, the two
+    components must be clearly apart, and the result is a single cut-off (longer = engaged), so the
+    labels are always monotone in dwell time. If the looks are too similar or too few, no picture
+    counts as engaged: without a contrast there is no evidence of extra interest.
+    """
     if not dwell_ms:
         return [], {'method': 'none'}
-    x = np.log1p(np.asarray(dwell_ms, dtype=float)).reshape(-1, 1)
-    looked = x[x[:, 0] > 0]
-    if len(looked) >= 4 and float(looked.std()) >= MIN_DWELL_SPREAD:
-        gmm = GaussianMixture(n_components=2, random_state=0, reg_covar=1e-3).fit(looked)
-        engaged_comp = int(np.argmax(gmm.means_[:, 0]))
-        flags = [bool(v > 0 and gmm.predict([[v]])[0] == engaged_comp) for v in x[:, 0]]
-        cutoff_candidates = [float(np.expm1(v)) for v, f in zip(x[:, 0], flags) if f]
-        return flags, {
-            'method': 'gmm_2_log_dwell',
-            'engaged_min_ms': round(min(cutoff_candidates), 1) if cutoff_candidates else None,
-            'component_means_ms': sorted(round(float(np.expm1(m)), 1) for m in gmm.means_[:, 0]),
-        }
-    flags = [bool(d >= FALLBACK_ENGAGED_MS) for d in dwell_ms]
-    return flags, {'method': 'fixed_threshold', 'engaged_min_ms': FALLBACK_ENGAGED_MS}
+    x = np.log1p(np.asarray(dwell_ms, dtype=float))
+    looked = x[x > 0]
+    none = [False] * len(x)
+    if len(looked) < 4 or float(looked.std()) < MIN_DWELL_SPREAD:
+        return none, {'method': 'no_contrast', 'engaged_min_ms': None}
+    # Winsorize very long looks: none counts as more than 10x the learner's median look.
+    lo, hi = float(looked.min()), float(np.median(looked) + np.log(10.0))
+    clipped = np.clip(looked, lo, hi).reshape(-1, 1)
+    gmm = GaussianMixture(n_components=2, random_state=0, reg_covar=1e-3).fit(clipped)
+    means = gmm.means_[:, 0]
+    sds = np.sqrt(gmm.covariances_.reshape(-1))
+    engaged_comp = int(np.argmax(means))
+    gap = abs(float(means[1] - means[0])) / float(np.sqrt((sds ** 2).mean()))
+    if gap < MIN_COMPONENT_GAP:
+        return none, {'method': 'no_contrast', 'engaged_min_ms': None, 'component_gap_sd': round(gap, 2)}
+    post = gmm.predict_proba(clipped)[:, engaged_comp]
+    above = np.sort(clipped[post >= 0.5, 0])
+    if len(above) == 0 or len(above) == len(clipped):
+        return none, {'method': 'no_contrast', 'engaged_min_ms': None, 'component_gap_sd': round(gap, 2)}
+    cut = float(above[0])
+    flags = [bool(v > 0 and min(max(v, lo), hi) >= cut) for v in x]
+    return flags, {
+        'method': 'gmm_2_log_dwell',
+        'engaged_min_ms': round(float(np.expm1(cut)), 1),
+        'component_means_ms': sorted(round(float(np.expm1(m)), 1) for m in means),
+        'component_gap_sd': round(gap, 2),
+    }
 
 
 def visual_topic_profile(signals: list[dict], word_topics: dict[str, str], topics: list[str]) -> dict:

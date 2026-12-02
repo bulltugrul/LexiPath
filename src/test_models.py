@@ -329,10 +329,19 @@ class TestMultiTaskModels(unittest.TestCase):
             uncertainty_bonus=0.08,
             co_error_bonus=0.09,
         )
-        self.assertGreater(u_boosted['total'], u_plain['total'])
-        self.assertGreater(u_boosted['hesitation_bonus'], 0.0)
-        self.assertEqual(u_boosted['uncertainty_bonus'], 0.08)
+        self.assertAlmostEqual(u_boosted['total'], u_plain['total'] + 0.09, places=9)
+        # Hesitation and committee spread are reported but carry no utility (no information beyond p on DEV).
+        self.assertEqual(u_boosted['hesitation_bonus'], 0.0)
+        self.assertEqual(u_boosted['uncertainty_bonus'], 0.0)
+        self.assertEqual(u_boosted['model_disagreement'], 0.08)
         self.assertEqual(u_boosted['co_error_bonus'], 0.09)
+        # Half-life no longer changes utility.
+        self.assertEqual(
+            compute_word_utility(0.70, 'review', 3.0, 0.5)['total'],
+            compute_word_utility(0.70, 'review', 3.0, 200.0)['total'],
+        )
+        # New words aim at the easier side (intro card shown first).
+        self.assertGreater(compute_word_utility(0.85, 'new', None)['total'], compute_word_utility(0.60, 'new', None)['total'])
 
     def test_kademe2_runtime_payload_system_provenance_and_latency(self):
         with TemporaryDirectory(dir=ROOT / 'tmp') as folder:

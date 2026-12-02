@@ -151,9 +151,27 @@ class TestVisualInterest(unittest.TestCase):
         flags, info = engagement_labels([300, 250, 400, 350, 4200, 5000, 280, 3900])
         self.assertEqual(info['method'], 'gmm_2_log_dwell')
         self.assertEqual(flags, [False, False, False, False, True, True, False, True])
-        flags, info = engagement_labels([3000, 3000, 3000, 3000])  # no spread -> fixed rule
-        self.assertEqual(info['method'], 'fixed_threshold')
-        self.assertTrue(all(flags))
+        flags, info = engagement_labels([3000, 3000, 3000, 3000])  # no spread -> no contrast, nobody engaged
+        self.assertEqual(info['method'], 'no_contrast')
+        self.assertFalse(any(flags))
+
+    def test_engagement_is_monotone_and_robust_to_outliers(self):
+        from visual_interest import engagement_labels
+        dwell = [900, 950, 1000, 1000, 1050, 1100, 120, 8000, 20000, 3000, 40000, 60]
+        flags, _ = engagement_labels(dwell)
+        by_time = [f for _, f in sorted(zip(dwell, flags))]
+        self.assertEqual(by_time, sorted(by_time))  # longer look is never "less engaged"
+        self.assertTrue(flags[dwell.index(8000)])  # a few 20-40 s looks don't hide an 8 s look
+
+    def test_dwell_time_alone_never_suggests_a_topic(self):
+        from visual_interest import fuse_profiles, visual_topic_profile
+        from interest_model import suggest_topics
+        board = self.engine.visual_board
+        food = [w for w in board if self.engine.words[w]['topic_id'] == 'food']
+        signals = [{'word_id': w, 'liked': False, 'dwell_ms': 9000 if w in food else 400} for w in board]
+        vis = visual_topic_profile(signals, {w: self.engine.words[w]['topic_id'] for w in board}, TOPICS)
+        self.assertGreater(vis['profile']['food'], 0.0)
+        self.assertEqual(suggest_topics(fuse_profiles(None, vis['profile'], TOPICS)), [])
 
     def test_likes_drive_visual_profile_and_fusion_suggests_topic(self):
         board = self.engine.visual_board

@@ -55,7 +55,8 @@ class TestErrorDiagnosis(unittest.TestCase):
         hint = state['feedback']['spelling_hint']
         self.assertEqual(hint['match_kind'], 'confused_word')
         self.assertIn(other.get('english', ''), hint['text'])
-        self.assertIn(other['id'], state['assisted_review_queue'])
+        self.assertIn(other['id'], state['confusion_review_queue'])
+        self.assertNotIn(other['id'], state['assisted_review_queue'])
         self.assertEqual(state['confusions'][-1], {**state['confusions'][-1], 'expected': target['id'], 'given': other['id']})
         self.assertEqual(state['attempts'][-1]['correct'], 0)
 
@@ -96,7 +97,7 @@ class TestMasteryAndProgression(unittest.TestCase):
         self.assertGreater(m['counts']['mastered'], 0)
         for w in m['words']:
             if w['status'] == 'mastered':
-                self.assertGreaterEqual(w['half_life_days'], 7.0)
+                self.assertGreaterEqual(w['p_in_7_days'], 0.80)
                 self.assertGreaterEqual(w['p_now'], 0.70)
             if w['status'] == 'new':
                 self.assertEqual(w['attempts'], 0)
@@ -192,7 +193,9 @@ class TestLauncherRestartsOutdatedServer(unittest.TestCase):
             self.assertTrue(launch_tutor.ready())
             self.assertFalse(launch_tutor.ready('new'))
         calls = []
-        states = iter([old, old] + [None] * 5)
+        # old server -> stopped -> nothing running -> new server healthy (a never-healthy sequence would
+        # end in the launcher's real Windows error dialog and block the test run)
+        states = iter([old, old, None, {**old, 'code_fingerprint': 'new'}])
         with patch.object(launch_tutor, 'health', side_effect=lambda: next(states, None)), \
              patch.object(launch_tutor, 'stop_outdated_server', side_effect=lambda: calls.append('stop')), \
              patch.object(launch_tutor, 'code_fingerprint', return_value='new'), \
@@ -255,6 +258,15 @@ class TestPerModeKnowledge(unittest.TestCase):
         self.assertEqual(TutorEngine.mode_need(None, 'listen')['bonus'], 0.0)
         balanced = {m: {'n': 2, 'correct': 2, 'last': 1, 'skill': 0.75} for m in ('reverse_translate', 'listen')}
         self.assertEqual(TutorEngine.mode_need(balanced, 'listen')['bonus'], 0.0)
+
+    def test_speak_and_visual_do_not_change_core_mode_priority(self):
+        # A skipped Speak (no microphone) or an easy 4-option Visual must not push Write/Listen around.
+        core = {m: {'n': 1, 'correct': 1, 'last': 1, 'skill': 0.6667} for m in ('reverse_translate', 'listen')}
+        with_speak_fail = {**core, 'speak': {'n': 2, 'correct': 0, 'last': 0, 'skill': 0.25},
+                           'visual': {'n': 2, 'correct': 2, 'last': 1, 'skill': 0.75}}
+        for mode in ('reverse_translate', 'listen'):
+            self.assertEqual(TutorEngine.mode_need(with_speak_fail, mode)['bonus'], 0.0)
+        self.assertEqual(TutorEngine.mode_need(with_speak_fail, 'speak')['bonus'], 0.0)
 
     def test_word_mode_stats_ignores_hinted_answers(self):
         state = {'attempts': [

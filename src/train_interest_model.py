@@ -2,9 +2,14 @@
 
 Usage:  python src/train_interest_model.py
 
+Training data : data/v2/interest_utterances_en.json (+ interest_utterances_en_extra.json, diverse vocabulary)
+Blind sets    : data/v2/interest_utterances_en_holdout.json (original holdout)
+                data/v2/interest_utterances_en_unseen.json  (no topic-lexicon word at all; written before v2 model)
+Both blind sets are evaluated once with the final model and never used to choose anything.
+
 Writes:
-  outputs/v2_models/interest_model_v2.joblib  (TF-IDF + One-vs-Rest Logistic Regression)
-  outputs/v2_models/interest_model_v2.json    (5-fold CV metrics vs a catalog-keyword baseline)
+  outputs/v2_models/interest_model_v2.joblib  (TF-IDF + lexicon counts -> One-vs-Rest calibrated Logistic Regression)
+  outputs/v2_models/interest_model_v2.json    (CV metrics, ablation, keyword baseline, both blind sets, old model on them)
 """
 from __future__ import annotations
 
@@ -19,10 +24,12 @@ from sklearn.model_selection import KFold
 from interest_model import (
     DATASET_PATH,
     DETECT_THRESHOLD,
+    EXTRA_DATASET_PATH,
+    HOLDOUT_PATH,
     INTEREST_MODEL_VERSION,
     MODEL_PATH,
     REPORT_PATH,
-    HOLDOUT_PATH,
+    UNSEEN_PATH,
     build_pipeline,
     build_topic_lexicon,
     catalog_keywords,
@@ -32,7 +39,7 @@ from interest_model import (
 
 SEED = 42
 N_FOLDS = 5
-C_GRID = [1.0, 2.0, 4.0, 8.0]
+C_GRID = [1.0, 2.0, 4.0, 8.0, 16.0, 32.0]
 
 
 def scores(y_true: np.ndarray, y_pred: np.ndarray, topics: list[str]) -> dict:
@@ -50,6 +57,25 @@ def scores(y_true: np.ndarray, y_pred: np.ndarray, topics: list[str]) -> dict:
     }
 
 
+def bootstrap_micro_f1(y: np.ndarray, pred: np.ndarray, n: int = 2000) -> list[float]:
+    rng = np.random.default_rng(0)
+    vals = []
+    for _ in range(n):
+        idx = rng.integers(0, len(y), len(y))
+        vals.append(f1_score(y[idx], pred[idx], average='micro', zero_division=0))
+    return [round(float(np.quantile(vals, 0.025)), 3), round(float(np.quantile(vals, 0.975)), 3)]
+
+
+def reliability(y: np.ndarray, proba: np.ndarray) -> list[dict]:
+    out = []
+    for lo, hi in [(0.0, 0.2), (0.2, 0.45), (0.45, 0.7), (0.7, 1.01)]:
+        m = (proba >= lo) & (proba < hi)
+        if m.sum():
+            out.append({'bin': [lo, min(hi, 1.0)], 'n': int(m.sum()),
+                        'mean_p': round(float(proba[m].mean()), 3), 'observed': round(float(y[m].mean()), 3)})
+    return out
+
+
 def cv_predict(texts: list[str], y: np.ndarray, c: float, lexicon_weight: float = 1.0) -> np.ndarray:
     """Out-of-fold probabilities for every utterance."""
     proba = np.zeros(y.shape, dtype=float)
@@ -61,8 +87,37 @@ def cv_predict(texts: list[str], y: np.ndarray, c: float, lexicon_weight: float 
     return proba
 
 
+def blind_eval(model, path, topics: list[str]) -> dict:
+    texts, t_topics, y = load_dataset(path)
+    assert t_topics == topics
+    proba = np.asarray(model.predict_proba(texts))
+    pred = (proba >= DETECT_THRESHOLD).astype(int)
+    return {
+        'path': str(path.relative_to(path.parents[2])).replace('\\', '/'),
+        'n_utterances': len(texts),
+        'model_scores': scores(y, pred, topics),
+        'micro_f1_bootstrap_ci95': bootstrap_micro_f1(y, pred),
+        'reliability': reliability(y, proba),
+        'keyword_baseline_scores': scores(y, keyword_baseline_predict(texts, topics, catalog_keywords()), topics),
+    }
+
+
 def main() -> None:
     texts, topics, y = load_dataset()
+    n_base = len(texts)
+    if EXTRA_DATASET_PATH.exists():
+        e_texts, e_topics, e_y = load_dataset(EXTRA_DATASET_PATH)
+        assert e_topics == topics
+        texts, y = texts + e_texts, np.vstack([y, e_y])
+
+    # Previous model (v1) on the same blind sets, for an honest before/after.
+    old = None
+    if MODEL_PATH.exists():
+        prev = joblib.load(MODEL_PATH)
+        if prev.get('version') != INTEREST_MODEL_VERSION:
+            old = {'version': prev.get('version'),
+                   'holdout': blind_eval(prev['pipeline'], HOLDOUT_PATH, topics)['model_scores'],
+                   'unseen': blind_eval(prev['pipeline'], UNSEEN_PATH, topics)}
 
     grid = {}
     for c in C_GRID:
@@ -72,23 +127,17 @@ def main() -> None:
     oof = grid[best_c]['proba']
     model_scores = scores(y, (oof >= DETECT_THRESHOLD).astype(int), topics)
 
-    # Ablation: same model without the lexicon block (pure TF-IDF), best C chosen the same way.
     ablation = {}
     for c in C_GRID:
         p = cv_predict(texts, y, c, lexicon_weight=0.0)
         ablation[c] = scores(y, (p >= DETECT_THRESHOLD).astype(int), topics)
     abl_c = max(ablation, key=lambda c: ablation[c]['micro_f1'])
-
-    baseline_pred = keyword_baseline_predict(texts, topics, catalog_keywords())
-    baseline_scores = scores(y, baseline_pred, topics)
+    baseline_scores = scores(y, keyword_baseline_predict(texts, topics, catalog_keywords()), topics)
 
     final = build_pipeline(best_c).fit(texts, y)
+    holdout = blind_eval(final, HOLDOUT_PATH, topics)
+    unseen = blind_eval(final, UNSEEN_PATH, topics)
 
-    # Held-out set written after the design was fixed; evaluated once with the final model.
-    h_texts, h_topics, h_y = load_dataset(HOLDOUT_PATH)
-    assert h_topics == topics
-    holdout_scores = scores(h_y, (final.predict_proba(h_texts) >= DETECT_THRESHOLD).astype(int), topics)
-    holdout_baseline = scores(h_y, keyword_baseline_predict(h_texts, topics, catalog_keywords()), topics)
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
     joblib.dump(
         {'pipeline': final, 'topics': topics, 'threshold': DETECT_THRESHOLD, 'version': INTEREST_MODEL_VERSION, 'C': best_c},
@@ -97,46 +146,45 @@ def main() -> None:
     )
 
     report = {
-        'task': 'Supervised multi-label interest classification of onboarding chat utterances (text or Whisper transcript)',
+        'task': 'Supervised multi-label interest classification of onboarding chat utterances (typed text)',
         'model_version': INTEREST_MODEL_VERSION,
         'created_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'dataset': {
-            'path': str(DATASET_PATH.relative_to(DATASET_PATH.parents[2])).replace('\\', '/'),
+            'paths': ['data/v2/interest_utterances_en.json', 'data/v2/interest_utterances_en_extra.json'],
             'n_utterances': len(texts),
+            'n_original': n_base,
+            'n_extra_diverse_vocabulary': len(texts) - n_base,
             'label_counts': {t: int(y[:, j].sum()) for j, t in enumerate(topics)},
             'no_topic_utterances': int((y.sum(axis=1) == 0).sum()),
             'multi_topic_utterances': int((y.sum(axis=1) > 1).sum()),
-            'provenance': 'Hand-written by the project team (AI-assisted); not collected from real learners.',
+            'provenance': 'Written by the project team with AI assistance; not collected from real learners.',
         },
-        'input_attributes': ['text (free English sentence)'],
         'features': 'TF-IDF word 1-2 grams + TF-IDF char_wb 2-5 grams + 6 topic-lexicon counts (FeatureUnion)',
-        'lexicon_note': 'Lexicon = catalog English glosses + a short hand-written topic word list in interest_model.TOPIC_LEXICON_EXTRA; part of it was written after looking at CV errors, so the CV score is optimistic. The holdout score is the fairer estimate.',
-        'model': 'OneVsRestClassifier(LogisticRegression(class_weight=balanced))',
-        'output_structure': {'probabilities': {t: 'float [0,1]' for t in topics}, 'detected': 'list[topic_id] with p >= threshold'},
+        'model': 'OneVsRestClassifier(CalibratedClassifierCV(LogisticRegression, sigmoid, cv=3))',
         'threshold': DETECT_THRESHOLD,
-        'cv': {'scheme': f'{N_FOLDS}-fold shuffled KFold, seed {SEED}', 'C_grid_micro_f1': {str(c): round(float(v['micro_f1']), 4) for c, v in grid.items()}, 'selected_C': best_c},
+        'cv': {'scheme': f'{N_FOLDS}-fold shuffled KFold, seed {SEED}',
+               'C_grid_micro_f1': {str(c): round(float(v['micro_f1']), 4) for c, v in grid.items()},
+               'selected_C': best_c},
         'model_oof_scores': model_scores,
+        'model_oof_reliability': reliability(y, oof),
         'ablation_no_lexicon': {'selected_C': abl_c, 'scores': ablation[abl_c]},
         'keyword_baseline_scores': baseline_scores,
-        'holdout': {
-            'path': str(HOLDOUT_PATH.relative_to(HOLDOUT_PATH.parents[2])).replace('\\', '/'),
-            'n_utterances': len(h_texts),
-            'model_scores': holdout_scores,
-            'keyword_baseline_scores': holdout_baseline,
-        },
+        'holdout': holdout,
+        'unseen_vocabulary_blind_set': unseen,
+        'previous_model_on_blind_sets': old,
         'baseline_description': 'Predict a topic when the utterance contains an English gloss of one of its catalog words (no ML).',
     }
     REPORT_PATH.write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-    summary = {
+    print(json.dumps({
         'selected_C': best_c,
         'cv_micro_f1': model_scores['micro_f1'],
         'cv_no_lexicon_micro_f1': ablation[abl_c]['micro_f1'],
-        'cv_keyword_baseline_micro_f1': baseline_scores['micro_f1'],
-        'holdout_micro_f1': holdout_scores['micro_f1'],
-        'holdout_macro_f1': holdout_scores['macro_f1'],
-        'holdout_keyword_baseline_micro_f1': holdout_baseline['micro_f1'],
-    }
-    print(json.dumps(summary, indent=2))
+        'holdout_micro_f1': holdout['model_scores']['micro_f1'],
+        'unseen_micro_f1': unseen['model_scores']['micro_f1'],
+        'unseen_ci95': unseen['micro_f1_bootstrap_ci95'],
+        'old_model': None if not old else {'holdout': old['holdout']['micro_f1'],
+                                           'unseen': old['unseen']['model_scores']['micro_f1']},
+    }, indent=2))
 
 
 if __name__ == '__main__':

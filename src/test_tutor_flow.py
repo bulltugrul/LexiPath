@@ -437,7 +437,7 @@ class TestAdaptivePolicyAndMultimodalITS(unittest.TestCase):
         self.assertEqual(warm['group_weight'], 0.0)
 
         # Utility checks
-        u_new = compute_word_utility(0.70, 'new', None)
+        u_new = compute_word_utility(0.82, 'new', None)  # new words peak at the easier 0.82 target
         u_rev_hard = compute_word_utility(0.65, 'review', 7.0, 2.0, in_visual_queue=True)
         self.assertAlmostEqual(u_new['learning_zone'], 1.0, places=5)
         self.assertGreater(u_rev_hard['total'], 0.85)

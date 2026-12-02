@@ -54,6 +54,8 @@ class ProfileHistoryV2:
     ret_wc_sum: float = 0.0
     hard_n: int = 0
     hard_correct: int = 0
+    text_total: int = 0      # all Writing answers ever (not windowed); evidence for confidence only
+    listen_total: int = 0    # all Listening answers ever (not windowed); evidence for confidence only
 
 
 def observe_profile_attempt(
@@ -72,8 +74,10 @@ def observe_profile_attempt(
 
     if mode == 'reverse_translate':
         history.recent_text.append(c)
+        history.text_total += 1
     elif mode == 'listen':
         history.recent_listen.append(c)
+        history.listen_total += 1
 
     history.word_outcomes[word_key].append(c)
 
@@ -163,14 +167,44 @@ def extract_raw_profile_v2(history: ProfileHistoryV2) -> tuple[dict[str, float],
     return raw, counts
 
 
+def evidence_counts_v2(history: ProfileHistoryV2) -> dict[str, float]:
+    """Unwindowed evidence counts e_j used by the 'total_evidence' confidence rule.
+
+    e_text   = all Writing answers, e_listen = all Listening answers,
+    e_stab   = max(0, floor(attempt_count / 6) - 1) (6-answer blocks over all answers),
+    other dims = their usual n_j (they are not windowed).
+    """
+    _, counts = extract_raw_profile_v2(history)
+    ev = dict(counts)
+    ev['text_accuracy'] = float(history.text_total)
+    ev['listen_accuracy'] = float(history.listen_total)
+    ev['session_stability'] = float(max(0, history.attempt_count // 6 - 1))
+    return ev
+
+
 def compute_profile_v2(
     history: ProfileHistoryV2,
     priors: dict[str, float],
     prior_weights: dict[str, float] | None = None,
+    confidence_rule: str = 'window',
 ) -> dict:
-    """Apply Empirical-Bayes shrinkage and bounded Profile Confidence in [0, 1]."""
+    """Apply Empirical-Bayes shrinkage and bounded Profile Confidence in [0, 1].
+
+    shrunk_j = (n_j * raw_j + m_j * prior_j) / (n_j + m_j), with m_j = PRIOR_WEIGHTS[j]
+    (6 for every dim, 3 for session_stability).
+
+    Profile Confidence (exact formula):
+        confidence = (1/6) * sum_j  e_j / (e_j + m_j)
+      * confidence_rule='window' (v2 / v2.1 bundles): e_j = n_j, the same counts used
+        for shrinkage. text/listen only see the last 30 answers and stability at most
+        5 blocks, so confidence is capped at about 0.88 (group weight >= ~12 %).
+      * confidence_rule='total_evidence' (v2.2 bundle): e_j from evidence_counts_v2()
+        (all Writing / Listening answers, all 6-answer blocks). Every e_j grows without
+        bound, so confidence -> 1 and the group weight (1 - confidence) -> 0.
+    """
     weights = prior_weights if prior_weights is not None else PRIOR_WEIGHTS
     raw, counts = extract_raw_profile_v2(history)
+    evidence = evidence_counts_v2(history) if confidence_rule == 'total_evidence' else counts
     shrunk = {}
     conf_terms = []
     for dim in PROFILE_DIMS:
@@ -178,17 +212,54 @@ def compute_profile_v2(
         m_j = float(weights[dim])
         mu_j = float(priors[dim])
         shrunk[dim] = float((n_j * raw[dim] + m_j * mu_j) / (n_j + m_j)) if (n_j + m_j) > 0 else mu_j
-        conf_terms.append(n_j / (n_j + m_j) if (n_j + m_j) > 0 else 0.0)
+        e_j = evidence[dim]
+        conf_terms.append(e_j / (e_j + m_j) if (e_j + m_j) > 0 else 0.0)
     confidence = float(sum(conf_terms) / len(PROFILE_DIMS))
     return {
         'raw': raw,
         'shrunk': shrunk,
         'counts': counts,
+        'evidence_counts': evidence,
+        'confidence_rule': confidence_rule,
         'priors': {d: float(priors[d]) for d in PROFILE_DIMS},
         'confidence': confidence,
         'attempt_count': int(history.attempt_count),
         'vector': [shrunk[d] for d in PROFILE_DIMS],
     }
+
+
+def group_posterior_v2(raw: dict, counts: dict, model: dict) -> np.ndarray:
+    """P(group | raw evidence) for the v2.2 evidence-weighted group assignment.
+
+    Generative model (per display group g, index 0 = group 1):
+        true profile theta | g ~ N(mu_g, Sigma_g)
+        raw_j | theta       ~ N(theta_j, s2_j / n_j)   (sampling noise from counts n_j)
+    so raw restricted to the observed dims J = {j : n_j > 0} is
+        raw_J | g ~ N(mu_g[J], Sigma_g[J, J] + diag(s2_J / n_J))
+    and  P(g | raw) proportional to  pi_g * density_g(raw_J) ** (1 / T),
+    with T = model['temperature'] (default 1; a calibration constant fitted on TRAIN).
+    Dims with n_j = 0 are marginalised out; with no evidence the posterior equals pi.
+    """
+    means = np.asarray(model['means'], dtype=np.float64)
+    covs = np.asarray(model['covs'], dtype=np.float64)
+    noise = np.asarray(model['noise_var'], dtype=np.float64)
+    log_prior = np.log(np.asarray(model['prior'], dtype=np.float64))
+    x = np.array([float(raw[d]) for d in PROFILE_DIMS])
+    n = np.array([float(counts[d]) for d in PROFILE_DIMS])
+    obs = n > 0
+    if not obs.any():
+        return np.exp(log_prior - np.logaddexp.reduce(log_prior))
+    xj = x[obs]
+    temp = float(model.get('temperature', 1.0))
+    noise_cov = np.diag(noise[obs] / n[obs])
+    logp = np.empty(len(means))
+    for g in range(len(means)):
+        cov = covs[g][np.ix_(obs, obs)] + noise_cov
+        diff = xj - means[g][obs]
+        _, logdet = np.linalg.slogdet(cov)
+        maha = float(diff @ np.linalg.solve(cov, diff))
+        logp[g] = log_prior[g] - 0.5 * (logdet + maha + obs.sum() * math.log(2 * math.pi)) / temp
+    return np.exp(logp - np.logaddexp.reduce(logp))
 
 
 def extract_train_multisnapshots(
@@ -269,33 +340,46 @@ def extract_train_multisnapshots(
 
 
 def score_unsupervised_profile(history: ProfileHistoryV2, bundle: dict) -> dict:
-    """Compute shrunk 6D profile + K-Means group + GMM posteriors + PCA 2D + IsoForest outlier."""
+    """Compute shrunk 6D profile + group + soft group probabilities + PCA 2D + IsoForest outlier.
+
+    v2 / v2.1 bundles: group = K-Means on the shrunk vector, soft_groups = reused v2 GMM.
+    v2.2 bundle (has 'group_model'): group = argmax of group_posterior_v2() on the raw
+    profile and its counts, soft_groups = that posterior (+ each group's centre, used by
+    compute_round_plan for a soft group blend).
+    """
     profile = compute_profile_v2(
         history=history,
         priors=bundle['priors'],
         prior_weights=bundle.get('prior_weights', PRIOR_WEIGHTS),
+        confidence_rule=bundle.get('confidence_rule', 'window'),
     )
     vec = np.asarray([profile['vector']], dtype=np.float64)
     scaled = bundle['scaler'].transform(vec)
 
     kmeans = bundle['kmeans']
-    # v2.1 bundles cluster in their own space (RobustScaler -> PCA-3); v2 clusters on `scaled`
+    # v2.1+ bundles cluster in their own space; v2 clusters on `scaled`
     km_space = bundle['kmeans_space'].transform(vec) if bundle.get('kmeans_space') is not None else scaled
-    raw_cluster = int(kmeans.predict(km_space)[0])
     raw_to_disp = bundle['raw_to_display_group']
-    disp_group = int(raw_to_disp[raw_cluster])
+    group_model = bundle.get('group_model')
+    disp_probs = {g['number']: 0.0 for g in bundle['groups']}
+    if group_model is not None:
+        # v2.2: group = MAP of P(group | raw evidence); soft_groups carry that posterior
+        post = group_posterior_v2(profile['raw'], profile['counts'], group_model)
+        for idx, g in enumerate(bundle['groups']):
+            disp_probs[g['number']] = float(post[idx])
+        disp_group = int(bundle['groups'][int(np.argmax(post))]['number'])
+        raw_cluster = next(int(r) for r, d in raw_to_disp.items() if int(d) == disp_group)
+    else:
+        raw_cluster = int(kmeans.predict(km_space)[0])
+        disp_group = int(raw_to_disp[raw_cluster])
+        gmm_raw_probs = bundle['gmm'].predict_proba(scaled)[0]
+        gmm_to_disp = bundle['gmm_to_display_group']
+        for raw_idx, prob in enumerate(gmm_raw_probs):
+            disp_probs[int(gmm_to_disp[raw_idx])] += float(prob)
     group_meta = next(g for g in bundle['groups'] if g['number'] == disp_group)
 
     centers_scaled = kmeans.cluster_centers_
     dists = np.linalg.norm(centers_scaled - km_space[0], axis=1)
-
-    gmm = bundle['gmm']
-    gmm_raw_probs = gmm.predict_proba(scaled)[0]
-    gmm_to_disp = bundle['gmm_to_display_group']
-    disp_probs = {g['number']: 0.0 for g in bundle['groups']}
-    for raw_idx, prob in enumerate(gmm_raw_probs):
-        mapped_disp = int(gmm_to_disp[raw_idx])
-        disp_probs[mapped_disp] += float(prob)
 
     soft_groups = [
         {
@@ -303,6 +387,7 @@ def score_unsupervised_profile(history: ProfileHistoryV2, bundle: dict) -> dict:
             'title': g['title'],
             'probability': float(disp_probs[g['number']]),
             'prob_pct': round(100.0 * disp_probs[g['number']], 1),
+            **({'center_original': g['center_original']} if group_model is not None else {}),
         }
         for g in bundle['groups']
     ]
@@ -315,6 +400,9 @@ def score_unsupervised_profile(history: ProfileHistoryV2, bundle: dict) -> dict:
         'version': bundle.get('version', PROFILE_MODEL_VERSION),
         'status': 'provisional',
         'confidence': profile['confidence'],
+        'confidence_rule': profile['confidence_rule'],
+        'evidence_counts': profile['evidence_counts'],
+        'group_assignment': 'evidence_posterior' if group_model is not None else 'kmeans_on_shrunk',
         'attempt_count': profile['attempt_count'],
         'raw': profile['raw'],
         'shrunk': profile['shrunk'],

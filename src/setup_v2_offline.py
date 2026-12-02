@@ -12,6 +12,7 @@ REQUIRED_FILES = [
     ROOT / 'outputs/v2_models/supervised_v2.joblib',
     ROOT / 'outputs/v2_models/unsupervised_v2.joblib',
     ROOT / 'outputs/v2_models/unsupervised_v2_1.joblib',
+    ROOT / 'outputs/v2_models/unsupervised_v2_2.joblib',
     ROOT / 'outputs/v2_models/vision_embeddings_100.joblib',
     ROOT / 'outputs/v2_models/cognitive_load_v2.joblib',
     ROOT / 'outputs/v2_models/linguistic_difficulty_v2.joblib',

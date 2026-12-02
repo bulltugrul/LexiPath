@@ -46,6 +46,7 @@ Causal feature contract (`src/temporal_features.py`): pre-answer DAS3H cumulativ
 
 Evaluated on `1,901` deduplicated `TRAIN` 6D Empirical-Bayes shrunk behavioral snapshots (`12: 500`, `36: 498`, `100: 403`, `end: 500`, `select_target` 1-exercise-per-attempt parity, `989` TRAIN hard words / `46/100` catalog words):
 
+- **Update (2 Dec 2026, after the blind TEST):** the numbers in this section and the blind TEST check describe `unsupervised_v2.joblib`. Production now uses `unsupervised_v2_2.joblib`: v2.1 K-Means centres (fit on TRAIN snapshots with ≥36 answers, RobustScaler→PCA-3; silhouette 0.323 in that space, 0.262 in standardized 6-D vs 0.186 for a same-covariance Gaussian blob) plus an evidence-based soft group posterior and unwindowed Profile Confidence. Both were chosen on TRAIN/DEV only; TEST was not reopened, so no blind TEST number exists for v2.1/v2.2 (`outputs/v2_models/unsupervised_v2_2.json`).
 - **Winning Clustering (`K-Means k = 3`)**: Passed all 4 stability gates (`min_share >= 5%`, `0` convergence warnings, `20-seed ARI = 0.9721 >= 0.85`, `50-draw learner bootstrap ARI = 0.7896 >= 0.70`) with highest `Silhouette = 0.2332` (`k = 4`: `0.1942`; `k = 5, 6` failed stability gates).
 - **Companion & Comparison Methods**:
   - `GMM` (`BIC`-optimal at `k = 5`, Hungarian-aligned `k = 3` stored for live soft-posterior pills; `ARI vs K-Means = 0.175`)

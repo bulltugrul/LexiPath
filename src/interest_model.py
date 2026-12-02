@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.multiclass import OneVsRestClassifier
@@ -27,15 +28,17 @@ from sklearn.pipeline import FeatureUnion, Pipeline
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET_PATH = ROOT / 'data/v2/interest_utterances_en.json'
+EXTRA_DATASET_PATH = ROOT / 'data/v2/interest_utterances_en_extra.json'   # diverse-vocabulary training sentences
 HOLDOUT_PATH = ROOT / 'data/v2/interest_utterances_en_holdout.json'
+UNSEEN_PATH = ROOT / 'data/v2/interest_utterances_en_unseen.json'          # blind set with no lexicon words
 MODEL_PATH = ROOT / 'outputs/v2_models/interest_model_v2.joblib'
 REPORT_PATH = ROOT / 'outputs/v2_models/interest_model_v2.json'
 CATALOG_PATH = ROOT / 'data/v2/catalog_es_en_100.json'
 
-INTEREST_MODEL_VERSION = 'interest_tfidf_ovr_lr_v1'
+INTEREST_MODEL_VERSION = 'interest_tfidf_ovr_lr_calibrated_v2'
 DETECT_THRESHOLD = 0.45      # per-topic probability needed to call a topic "detected"
 SUGGEST_THRESHOLD = 0.40     # aggregated profile score needed to pre-select a topic
-PROFILE_PRIOR_WEIGHT = 0.5   # pseudo-count that keeps a 1-message profile from being over-confident
+PROFILE_PRIOR_WEIGHT = 1.0   # pseudo-count that keeps a 1-message profile from being over-confident
 
 # Fixed onboarding conversation. Each tutor turn = acknowledgement of what the model found + next question.
 CHAT_QUESTIONS = [
@@ -119,7 +122,12 @@ def load_dataset(path: Path = DATASET_PATH) -> tuple[list[str], list[str], np.nd
     return texts, topics, y
 
 
-def build_pipeline(c: float = 4.0, lexicon_weight: float = 1.0, lexicon: dict | None = None) -> Pipeline:
+def build_pipeline(
+    c: float = 4.0,
+    lexicon_weight: float = 1.0,
+    lexicon: dict | None = None,
+    calibrated: bool = True,
+) -> Pipeline:
     blocks = [
         ('word', TfidfVectorizer(lowercase=True, ngram_range=(1, 2), sublinear_tf=True, min_df=1)),
         ('char', TfidfVectorizer(lowercase=True, analyzer='char_wb', ngram_range=(2, 5), sublinear_tf=True, min_df=2)),
@@ -129,7 +137,13 @@ def build_pipeline(c: float = 4.0, lexicon_weight: float = 1.0, lexicon: dict | 
         blocks.append(('lexicon', TopicLexiconCounts(lexicon or build_topic_lexicon())))
         weights['lexicon'] = lexicon_weight
     features = FeatureUnion(blocks, transformer_weights=weights)
-    clf = OneVsRestClassifier(LogisticRegression(C=c, class_weight='balanced', max_iter=2000))
+    if calibrated:
+        # Probabilities are combined across messages (noisy-OR), so they must mean what they say:
+        # plain (unweighted) LR + sigmoid calibration fitted with internal 3-fold CV on the training data.
+        base = CalibratedClassifierCV(LogisticRegression(C=c, max_iter=2000), method='sigmoid', cv=3)
+    else:
+        base = LogisticRegression(C=c, class_weight='balanced', max_iter=2000)
+    clf = OneVsRestClassifier(base)
     return Pipeline([('features', features), ('clf', clf)])
 
 

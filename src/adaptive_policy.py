@@ -222,20 +222,30 @@ def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = Fal
     """Compute the 6-slot multimodal Practice Round with one group/learner blending rule.
 
     Both decisions (Writing vs Listening, Review vs New) use the same principle:
-        p = (1 - confidence) * p_from_group_center + confidence * p_from_own_profile
+        p = (1 - confidence) * p_from_group + confidence * p_from_own_profile
     With little evidence the learner's K-Means group decides; as answers
     accumulate the learner's own profile takes over.
+
+    p_from_group: if profile['soft_groups'] carry each group's 'center_original' (v2.2
+    bundle), it is the posterior-weighted mix  sum_g P(g | evidence) * p(center_g)
+    (soft assignment); otherwise (v2 / v2.1) it is p(center of the one hard group).
     """
     conf = max(0.0, min(1.0, float(profile.get('confidence', 0.0))))
     shrunk = profile['shrunk']
     group_info = profile.get('group') or {}
-    c_group = group_info.get('center_original') or priors
+    soft = [g for g in (profile.get('soft_groups') or []) if g.get('center_original')]
+    if soft:
+        tot = sum(float(g['probability']) for g in soft) or 1.0
+        mix = [(float(g['probability']) / tot, {dim: float(g['center_original'][dim]) for dim in priors}) for g in soft]
+    else:
+        c_group = group_info.get('center_original') or priors
+        mix = [(1.0, {dim: float(c_group[dim]) for dim in priors})]
     own = {dim: float(shrunk[dim]) for dim in priors}
-    grp = {dim: float(c_group[dim]) for dim in priors}
+    grp = {dim: sum(w * c[dim] for w, c in mix) for dim in priors}  # explanation values only
     w_group = 1.0 - conf
 
     # Writing vs Listening across the 4 core slots (+ 1 Speak + 1 Visual = 6 total)
-    p_text_group = _sigmoid(PLAN_GAIN * _modality_score(grp, priors))
+    p_text_group = sum(w * _sigmoid(PLAN_GAIN * _modality_score(c, priors)) for w, c in mix)
     p_text_own = _sigmoid(PLAN_GAIN * _modality_score(own, priors))
     p_text = w_group * p_text_group + conf * p_text_own
     n_text = max(1, min(3, int(round(4.0 * p_text))))
@@ -244,9 +254,12 @@ def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = Fal
     n_visual = 1
 
     # Review vs New across all 6 slots
-    s_rev_group, ready_group, ready_mu = _review_score(grp, priors)
+    rev_parts = [(w, _review_score(c, priors)) for w, c in mix]
+    p_rev_group = sum(w * _sigmoid(PLAN_GAIN * r[0]) for w, r in rev_parts)
+    ready_group = sum(w * r[1] for w, r in rev_parts)
+    ready_mu = rev_parts[0][1][2]
     s_rev_own, ready_own, _ = _review_score(own, priors)
-    p_rev = w_group * _sigmoid(PLAN_GAIN * s_rev_group) + conf * _sigmoid(PLAN_GAIN * s_rev_own)
+    p_rev = w_group * p_rev_group + conf * _sigmoid(PLAN_GAIN * s_rev_own)
     n_review = max(1, min(5, int(round(6.0 * p_rev))))
     n_new = 6 - n_review
 
@@ -312,7 +325,7 @@ def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = Fal
         'group_weight': round(w_group, 4),
         'p_text_group': round(p_text_group, 4),
         'p_text_own': round(p_text_own, 4),
-        'p_review_group': round(_sigmoid(PLAN_GAIN * s_rev_group), 4),
+        'p_review_group': round(p_rev_group, 4),
         'p_review_own': round(_sigmoid(PLAN_GAIN * s_rev_own), 4),
         'confidence': round(conf, 4),
         'readiness': round(ready_v, 4),
@@ -320,6 +333,9 @@ def compute_round_plan(profile: dict, priors: dict, has_visual_queue: bool = Fal
         'slots': slots,
         'rationale': rationale,
     }
+
+
+NEW_WORD_TARGET_P = 0.82
 
 
 def compute_word_utility(
@@ -332,48 +348,58 @@ def compute_word_utility(
     uncertainty_bonus: float = 0.0,
     co_error_bonus: float = 0.0,
 ) -> dict:
-    """Compute Learning Zone utility U_new(p*=0.70) or asymmetric U_rev(p, dt) + Kademe 2 multi-task signals."""
+    """Learning Zone utility for a new word (U_new) or a review word (U_rev).
+
+    Only signals that were shown to carry information enter the total:
+      * HGB recall probability p (learning zone + repair need),
+      * time since the word was last seen (urgency),
+      * the visual review queue and the Apriori co-error boost.
+    `half_life_days`, `hesitation_score` and `uncertainty_bonus` are accepted for API
+    compatibility but are NOT added: the HLR half-life is not identifiable from SLAM
+    (median ~119 days, shorter with more correct answers), the committee spread adds
+    nothing beyond p on DEV (same log-loss 0.4026 with or without it) and the response-time
+    model is weak (TEST R^2 0.14). They are still reported for display.
+    """
     p = max(1e-6, min(1.0 - 1e-6, float(p_correct)))
-    unc_b = max(0.0, float(uncertainty_bonus))
     coe_b = max(0.0, float(co_error_bonus))
+    shown = {
+        'hesitation_bonus': 0.0,
+        'uncertainty_bonus': 0.0,
+        'model_disagreement': round(max(0.0, float(uncertainty_bonus)), 4),
+        'hesitation_score': round(max(0.0, min(1.0, float(hesitation_score))), 4),
+    }
     if category == 'new':
-        lz = math.exp(-((p - 0.70) ** 2) / (2.0 * (0.20 ** 2)))
-        total_new = lz + 0.5 * unc_b + 0.5 * coe_b
+        # A new word is taught on an intro card right before it is asked, so aim for words the
+        # population usually gets right (~0.82): easy, frequent words first, harder ones later.
+        lz = math.exp(-((p - NEW_WORD_TARGET_P) ** 2) / (2.0 * (0.20 ** 2)))
+        total_new = lz + 0.5 * coe_b
         return {
             'total': float(total_new),
             'learning_zone': float(lz),
             'repair_need': 0.0,
             'urgency_bonus': 0.0,
             'visual_bonus': 0.0,
-            'hesitation_bonus': 0.0,
-            'uncertainty_bonus': float(0.5 * unc_b),
             'co_error_bonus': float(0.5 * coe_b),
+            **shown,
         }
 
     sigma = 0.14 if p > 0.70 else 0.45
     lz = math.exp(-((p - 0.70) ** 2) / (2.0 * (sigma ** 2)))
     repair = 1.0 - p
     dt = max(0.0, float(dt_days)) if dt_days is not None else 0.0
-    # Combine elapsed time urgency (up to 60d log horizon) with Extended HLR decay urgency
-    dt_urg = min(1.0, math.log1p(dt) / math.log1p(60.0))
-    if half_life_days is not None and half_life_days > 0:
-        hl_urg = min(1.0, dt / max(0.1, float(half_life_days) * 2.0))
-        urgency = max(dt_urg, 0.5 * dt_urg + 0.5 * hl_urg)
-    else:
-        urgency = dt_urg
+    # Elapsed-time urgency on a 60-day log horizon (forgetting itself is already inside p).
+    urgency = min(1.0, math.log1p(dt) / math.log1p(60.0))
 
     visual_bonus = 0.35 if in_visual_queue else 0.0
-    hesitation_bonus = 0.10 * max(0.0, min(1.0, float(hesitation_score)))
-    total = 0.55 * lz + 0.25 * repair + 0.20 * urgency + visual_bonus + hesitation_bonus + unc_b + coe_b
+    total = 0.55 * lz + 0.25 * repair + 0.20 * urgency + visual_bonus + coe_b
     return {
         'total': float(total),
         'learning_zone': float(lz),
         'repair_need': float(repair),
         'urgency_bonus': float(urgency),
         'visual_bonus': float(visual_bonus),
-        'hesitation_bonus': float(hesitation_bonus),
-        'uncertainty_bonus': float(unc_b),
         'co_error_bonus': float(coe_b),
+        **shown,
     }
 
 

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import copy
 import json
+import random
 import re
 import time
 import unicodedata
@@ -65,7 +66,7 @@ from temporal_features import (
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTIVE_FEATURES = HGB_ALL_COLS
-HGB_TREE_HORIZON_DAYS = 7.0
+HGB_TREE_HORIZON_DAYS = 28.0  # largest word gap in the SLAM data the HGB was trained on (27.99 days)
 
 
 class TutorError(ValueError):
@@ -100,8 +101,13 @@ INTEREST_FAVOURITE_BONUS = 0.15  # word whose picture the learner liked on the p
 INTEREST_NEIGHBOUR_BONUS = 0.05  # word visually close (CV k-NN, same topic) to a liked picture
 INTEREST_CHECK_EVERY = 4         # ask "enjoying <topic>?" after every N practice answers
 INTEREST_LEARNING_RATE = 0.3     # online update step for in-practice like/dislike answers
-MASTERED_HALF_LIFE_DAYS = 7.0    # HLR memory half-life needed (with >= 2 correct, last correct, not due) for 'mastered'
+MASTERED_HORIZON_DAYS = 7.0      # 'mastered' needs the HGB recall predicted this many days ahead ...
+MASTERED_FUTURE_P = 0.80         # ... to stay at or above this level (plus >= 2 correct, last correct, Write + Listen passed)
 DUE_P = 0.70                     # predicted recall below the learning-zone target (0.70) means review is due
+DUE_DROP = 0.06                  # ... and so does a predicted drop of this much since the word was last answered
+CONFUSION_BONUS = 0.10           # utility bonus for a word the learner recently confused with another catalog word
+ASSISTED_BONUS = 0.15            # utility bonus for an unassisted re-check after a hint-assisted answer
+APRIORI_SELECTION_WEIGHT = 0.0   # co-error rules are explanation only (no within-learner predictive value on DEV)
 WELCOME_BACK_DAYS = 0.5          # gap since the last answer that triggers the "welcome back" summary
 TOPIC_UNLOCK_SHARE = 0.5         # share of a topic's words mastered before the next topic is suggested
 MODE_WINDOW = 4                  # last N answers per (word, mode) used for the per-mode skill estimate
@@ -130,7 +136,8 @@ class TutorEngine:
         self.hlr_model = sup_bundle['hlr_model']
         self.difficulty_lookup = sup_bundle['difficulty_lookup']
         self.hard_words = set(sup_bundle['hard_words'])
-        self.unsupervised_bundle = joblib.load(ROOT / 'outputs/v2_models/unsupervised_v2_1.joblib')
+        # v2.2 = v2.1 K-Means groups + evidence-based soft group posterior + unwindowed confidence
+        self.unsupervised_bundle = joblib.load(ROOT / 'outputs/v2_models/unsupervised_v2_2.joblib')
         self.vision_bundle = joblib.load(ROOT / 'outputs/v2_models/vision_embeddings_100.joblib')
         self.cognitive_bundle = joblib.load(ROOT / 'outputs/v2_models/cognitive_load_v2.joblib')
         self.linguistic_bundle = joblib.load(ROOT / 'outputs/v2_models/linguistic_difficulty_v2.joblib')
@@ -278,6 +285,7 @@ class TutorEngine:
             'visual_attempts': [],
             'visual_review_queue': [],
             'assisted_review_queue': [],
+            'confusion_review_queue': [],
             'session': None,
             'feedback': None,
             'stage': 'question',
@@ -434,6 +442,8 @@ class TutorEngine:
             p_hgb_raw = float(probs_hgb[idx])
             dt_val = trace['dt_days']
             hl_val = float(half_lives[idx])
+            # Inside the SLAM training range (gaps up to ~28 days) HGB's own monotone decay is used as is;
+            # the HLR decay is only an extrapolation for longer gaps the trees never saw.
             if dt_val is not None and dt_val > (HGB_TREE_HORIZON_DAYS + 0.01) and hl_val > 0.0:
                 excess_dt = float(dt_val) - HGB_TREE_HORIZON_DAYS
                 p_effective = max(0.01, min(0.99, p_hgb_raw * (2.0 ** (-excess_dt / hl_val))))
@@ -502,6 +512,7 @@ class TutorEngine:
         state.setdefault('visual_attempts', [])
         state.setdefault('visual_review_queue', [])
         state.setdefault('assisted_review_queue', [])
+        state.setdefault('confusion_review_queue', [])
         state.setdefault('interest', None)
 
         session = state.get('session')
@@ -515,14 +526,10 @@ class TutorEngine:
             word = self.words[pending['word_id']]
             scored = self.score(state, [word], pending['format'])[word['id']]
             cat = pending.get('category', 'review')
-            in_vq = word['id'] in state.get('visual_review_queue', [])
-            util = compute_word_utility(
-                scored['p_correct'],
-                cat,
-                scored['dt_days'],
-                scored['half_life_days'],
-                in_visual_queue=in_vq,
-            )
+            if cat == 'diagnostic':
+                util = pending.get('utility')
+            else:
+                util = self.full_utility(state, word, scored, pending['format'], cat, pending.get('co_error_rule'))
             pending.update({
                 'id': uuid.uuid4().hex,
                 'model_version': MODEL_VERSION,
@@ -733,41 +740,22 @@ class TutorEngine:
         mode_stats = self.word_mode_stats(state)
         for w in pool:
             sc = scores[w['id']]
-            in_vq = w['id'] in visual_queue
-            in_aq = w['id'] in assisted_queue
             co_rule = co_recs.get(self.canonical_word_key(w))
-            util = compute_word_utility(
-                p_correct=sc['p_correct'],
-                category=category,
-                dt_days=sc['dt_days'],
-                half_life_days=sc['half_life_days'],
-                in_visual_queue=in_vq,
-                hesitation_score=sc['cognitive_load']['hesitation_score'],
-                uncertainty_bonus=sc['committee']['uncertainty_bonus'],
-                co_error_bonus=(co_rule['boost'] if co_rule else 0.0),
-            )
-            assisted_bonus = 0.15 if in_aq else 0.0
-            util['assisted_followup_bonus'] = assisted_bonus
-            ib = self.interest_bonus(state, w, fav_neighbours)
-            util['interest_bonus'] = ib['total']
-            util['interest_detail'] = ib
-            mn = self.mode_need(mode_stats.get(w['id']), mode)
-            util['mode_need'] = mn['bonus']
-            util['mode_detail'] = mn
-            util['total'] = round(float(util['total']) + assisted_bonus + ib['total'] + mn['bonus'], 6)
-            ranked.append((util['total'], w['id'], w, sc, util, in_vq, in_aq, co_rule))
+            util = self.full_utility(state, w, sc, mode, category, co_rule, fav_neighbours, mode_stats)
+            ranked.append((util['total'], w['id'], w, sc, util, co_rule))
 
         # Maximize utility, breaking ties deterministically on word_id
         ranked.sort(key=lambda item: (-round(item[0], 10), item[1]))
-        _, _, word, sc, util, in_vq, in_aq, co_rule = ranked[0]
+        _, _, word, sc, util, co_rule = ranked[0]
 
         reason = self._build_selection_reason(
             category=category,
             sc=sc,
             fallback=fallback,
             requested=requested,
-            in_vq=in_vq,
-            in_aq=in_aq,
+            in_vq=word['id'] in visual_queue,
+            in_aq=word['id'] in assisted_queue,
+            in_cq=word['id'] in set(state.get('confusion_review_queue', [])),
             co_rule=co_rule,
         )
         mn = util.get('mode_detail') or {}
@@ -790,6 +778,49 @@ class TutorEngine:
             )
         return word, mode, sc, util, reason, co_rule
 
+    def full_utility(
+        self,
+        state: dict,
+        word: dict,
+        sc: dict,
+        mode: str,
+        category: str,
+        co_rule: dict | None = None,
+        fav_neighbours: set[str] | None = None,
+        mode_stats: dict | None = None,
+    ) -> dict:
+        """The one word-utility formula used for selection, time warps and model upgrades."""
+        wid = word['id']
+        util = compute_word_utility(
+            p_correct=sc['p_correct'],
+            category=category,
+            dt_days=sc['dt_days'],
+            half_life_days=sc['half_life_days'],
+            in_visual_queue=wid in state.get('visual_review_queue', []),
+            hesitation_score=sc['cognitive_load']['hesitation_score'],
+            uncertainty_bonus=sc['committee']['uncertainty_bonus'],
+            # Apriori co-error rules are shown as a population fact but get no utility: on DEV, within the
+            # same learner, flagged words were not more error-prone (MH risk ratio 0.87; day-level rules 0.96,
+            # 95% CI 0.81-1.14). See outputs/v2_models/apriori_validation_v3.json.
+            co_error_bonus=APRIORI_SELECTION_WEIGHT * (co_rule['boost'] if co_rule else 0.0),
+        )
+        assisted_bonus = ASSISTED_BONUS if wid in state.get('assisted_review_queue', []) else 0.0
+        confusion_bonus = CONFUSION_BONUS if wid in state.get('confusion_review_queue', []) else 0.0
+        util['assisted_followup_bonus'] = assisted_bonus
+        util['confusion_bonus'] = confusion_bonus
+        ib = self.interest_bonus(state, word, fav_neighbours)
+        util['interest_bonus'] = ib['total']
+        util['interest_detail'] = ib
+        if mode_stats is None:
+            mode_stats = self.word_mode_stats(state)
+        mn = self.mode_need(mode_stats.get(wid), mode)
+        util['mode_need'] = mn['bonus']
+        util['mode_detail'] = mn
+        util['total'] = round(
+            float(util['total']) + assisted_bonus + confusion_bonus + ib['total'] + mn['bonus'], 6
+        )
+        return util
+
     @staticmethod
     def _build_selection_reason(
         *,
@@ -799,27 +830,31 @@ class TutorEngine:
         requested: str | None = None,
         in_vq: bool = False,
         in_aq: bool = False,
+        in_cq: bool = False,
         co_rule: dict | None = None,
     ) -> str:
         if category == 'review':
             reason = (
                 f"Selected for review targeting the Learning Zone (p={sc['p_correct']*100:.0f}%, "
-                f"half-life {sc['half_life_label']}, est. exercise RT proxy {sc['cognitive_load']['expected_seconds']}s, "
-                f"{sc['dt_label'].lower()})."
+                f"last seen {sc['dt_label'].lower()})."
             )
         else:
             reason = (
-                f"Selected new Spanish word near target Learning Zone (p={sc['p_correct']*100:.0f}%, "
-                f"{sc['committee']['consensus_label'].lower()})."
+                f"Selected new Spanish word near the new-word target (p={sc['p_correct']*100:.0f}%)."
             )
         if fallback and requested:
             reason = f'Planned "{requested}" pool depleted; switched cleanly to "{category}". ' + reason
         if in_vq:
             reason = 'Prioritized (+0.35 bonus) from your Visual Review Queue. ' + reason
         if in_aq:
-            reason = 'Prioritized (+0.15 bonus) for unassisted check after prior hint use. ' + reason
+            reason = f'Prioritized (+{ASSISTED_BONUS:.2f} bonus) for unassisted check after prior hint use. ' + reason
+        if in_cq:
+            reason = (
+                f'Prioritized (+{CONFUSION_BONUS:.2f} bonus) because you recently mixed this word up '
+                'with another one. ' + reason
+            )
         if co_rule:
-            reason += f" Apriori co-error link: {co_rule['text']}"
+            reason += f" (Population pattern, not used for selection: {co_rule['text']})"
         return reason
 
     def prepare_question(self, state: dict) -> None:
@@ -886,6 +921,7 @@ class TutorEngine:
         if mode == VISUAL:
             allowed = {w['id'] for w in self.catalog['words'] if w['topic_id'] in state['topics']}
             raw_opts = pick_visual_distractors(word['id'], self.vision_bundle, allowed_word_ids=allowed, k=3)
+            random.SystemRandom().shuffle(raw_opts)  # new order every question, so the answer position can't be memorised
             vis_opts = []
             for opt in raw_opts:
                 opt_key = uuid.uuid4().hex[:12]
@@ -1048,27 +1084,14 @@ class TutorEngine:
         if pending and session.get('kind') == 'practice':
             word = self.words[pending['word_id']]
             sc = self.score(state, [word], pending['format'])[word['id']]
-            in_vq = word['id'] in state.get('visual_review_queue', [])
-            in_aq = word['id'] in state.get('assisted_review_queue', [])
             co_rule = pending.get('co_error_rule')
-            util = compute_word_utility(
-                sc['p_correct'],
-                pending['category'],
-                sc['dt_days'],
-                sc['half_life_days'],
-                in_visual_queue=in_vq,
-                hesitation_score=sc['cognitive_load']['hesitation_score'],
-                uncertainty_bonus=sc['committee']['uncertainty_bonus'],
-                co_error_bonus=(co_rule['boost'] if co_rule else 0.0),
-            )
-            assisted_bonus = 0.15 if in_aq else 0.0
-            util['assisted_followup_bonus'] = assisted_bonus
-            util['total'] = round(float(util['total']) + assisted_bonus, 6)
+            util = self.full_utility(state, word, sc, pending['format'], pending['category'], co_rule)
             new_reason = self._build_selection_reason(
                 category=pending['category'],
                 sc=sc,
-                in_vq=in_vq,
-                in_aq=in_aq,
+                in_vq=word['id'] in state.get('visual_review_queue', []),
+                in_aq=word['id'] in state.get('assisted_review_queue', []),
+                in_cq=word['id'] in state.get('confusion_review_queue', []),
                 co_rule=co_rule,
             )
             pending.update({
@@ -1163,6 +1186,11 @@ class TutorEngine:
             state['visual_review_queue'].remove(word['id'])
             attempt['after_visual_review'] = True
 
+        confusion_queue = state.setdefault('confusion_review_queue', [])
+        if word['id'] in confusion_queue and actual_fmt in (TEXT, LISTEN):
+            confusion_queue.remove(word['id'])
+            attempt['after_confusion'] = True
+
         assisted_queue = state.setdefault('assisted_review_queue', [])
         if assisted_correct:
             if word['id'] not in assisted_queue:
@@ -1174,6 +1202,8 @@ class TutorEngine:
         updated_history, _ = self.histories(state)
         history_after = self.history_snapshot(updated_history, wk, actual_fmt)
         attempt['history_after'] = history_after
+        # Predicted (Write-mode) recall right after this answer: the reference point for "forgotten since".
+        attempt['p_after'] = round(float(self.score(state, [word], TEXT, day_override=day_now)[word['id']]['p_correct']), 4)
 
         session['answers'].append(attempt['id'])
         session['word_counts'][word['id']] = session['word_counts'].get(word['id'], 0) + 1
@@ -1377,15 +1407,20 @@ class TutorEngine:
                 'given': other['id'],
                 'day': round(self.effective_day(state), 4),
             })
-            queue = state.setdefault('assisted_review_queue', [])
-            if other['id'] not in queue:
-                queue.append(other['id'])  # contrast the two words again soon
+            queue = state.setdefault('confusion_review_queue', [])
+            if other['topic_id'] in state['topics'] and other['id'] not in queue:
+                queue.append(other['id'])  # contrast the two words again soon (only words the learner practises)
             return {
                 **grade,
                 'match_kind': 'confused_word',
                 'hint': (
                     f'"{other["target_word"]}" is a real Spanish word, but it means "{other.get("english", "")}". '
-                    f'"{word.get("english", "")}" is "{target}". Both words will come back soon so you can tell them apart.'
+                    f'"{word.get("english", "")}" is "{target}". '
+                + (
+                    'Both words will come back soon so you can tell them apart.'
+                    if other['topic_id'] in state['topics']
+                    else 'This word will come back soon.'
+                )
                 ),
             }
         if stem and stem in by_en:
@@ -1429,12 +1464,14 @@ class TutorEngine:
 
         deficit = best other mode skill - this mode skill   (this mode is the weak one -> bonus)
         surplus = this mode skill - weakest other mode skill (this mode is already strong -> penalty)
-        Only modes the learner has actually answered count as "other"; an untried mode is 0.5.
+        Only the two core modes (Write, Listen) are compared: Speak may be skipped without a microphone
+        and Visual is a 4-option choice (25 % by guessing), so neither is on the same scale.
+        Only a core mode the learner has actually answered counts as "other"; an untried mode is 0.5.
         """
-        if not word_stats:
+        if not word_stats or mode not in CORE_MODES:
             return {'bonus': 0.0, 'skill': None, 'weakest': None, 'strongest': None}
         skill = float(word_stats.get(mode, {}).get('skill', 0.5))
-        others = {m: float(v['skill']) for m, v in word_stats.items() if m != mode}
+        others = {m: float(v['skill']) for m, v in word_stats.items() if m != mode and m in CORE_MODES}
         if not others:
             return {'bonus': 0.0, 'skill': skill, 'weakest': None, 'strongest': None}
         strongest = max(others, key=others.get)
@@ -1454,6 +1491,9 @@ class TutorEngine:
             by_word.setdefault(a['word_id'], []).append(a)
         seen = [w for w in words if w['id'] in by_word]
         scores = self.score(state, seen, TEXT) if seen else {}
+        # What-if: the same HGB recall model queried MASTERED_HORIZON_DAYS from now (no new practice).
+        future_day = self.effective_day(state) + MASTERED_HORIZON_DAYS
+        future = self.score(state, seen, TEXT, day_override=future_day) if seen else {}
         mode_stats = self.word_mode_stats(state)
         items, counts = [], Counter()
         topic_stats = {t: Counter() for t in state['topics']}
@@ -1461,21 +1501,21 @@ class TutorEngine:
             hist = by_word.get(w['id'], [])
             ws = mode_stats.get(w['id'], {})
             missing = [m for m in CORE_MODES if not (ws.get(m, {}).get('correct', 0) >= 1 and ws.get(m, {}).get('last') == 1)]
+            p_future = None
             if not hist:
                 status, p_now = 'new', None
             else:
                 sc = scores[w['id']]
                 p_now = float(sc['p_correct'])
+                p_future = float(future[w['id']]['p_correct'])
                 n_correct = sum(int(a['correct']) for a in hist)
-                past_half_life = (
-                    sc.get('dt_days') is not None and sc.get('half_life_days')
-                    and float(sc['dt_days']) >= float(sc['half_life_days'])
-                )
-                if p_now < DUE_P or past_half_life:
+                p_after = next((a.get('p_after') for a in reversed(hist) if a.get('p_after') is not None), None)
+                forgot = p_after is not None and (float(p_after) - p_now) >= DUE_DROP
+                if p_now < DUE_P or forgot:
                     status = 'due'
                 elif (
                     n_correct >= 2 and int(hist[-1]['correct']) == 1
-                    and float(sc.get('half_life_days') or 0.0) >= MASTERED_HALF_LIFE_DAYS
+                    and p_future >= MASTERED_FUTURE_P
                     and not missing
                 ):
                     status = 'mastered'
@@ -1490,7 +1530,7 @@ class TutorEngine:
                 'topic': w['topic_id'],
                 'status': status,
                 'p_now': None if p_now is None else round(p_now, 4),
-                'half_life_days': None if not hist else round(float(scores[w['id']].get('half_life_days') or 0.0), 2),
+                'p_in_7_days': None if p_future is None else round(p_future, 4),
                 'attempts': len(hist),
                 'modes': {m: {k: v[k] for k in ('n', 'correct', 'last')} for m, v in ws.items()},
                 'missing_modes': missing if hist else list(CORE_MODES),
@@ -1646,6 +1686,7 @@ class TutorEngine:
         word = min(candidates, key=lambda w: (scores[w['id']]['p_correct'], w['id']))
         allowed = {w['id'] for w in self.catalog['words'] if w['topic_id'] in state['topics']}
         raw_opts = pick_visual_distractors(word['id'], self.vision_bundle, allowed_word_ids=allowed, k=3)
+        random.SystemRandom().shuffle(raw_opts)
         state['visual_task'] = {
             'id': uuid.uuid4().hex,
             'word_id': word['id'],

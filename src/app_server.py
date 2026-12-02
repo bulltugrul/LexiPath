@@ -261,6 +261,7 @@ def create_app(db_path=None):
         sup_bench = json.loads((ROOT / 'outputs/v2_models/supervised_benchmark_v2.json').read_text(encoding='utf-8'))
         uns_bench = json.loads((ROOT / 'outputs/v2_models/unsupervised_benchmark_v2.json').read_text(encoding='utf-8'))
         uns_v21 = json.loads((ROOT / 'outputs/v2_models/unsupervised_v2_1.json').read_text(encoding='utf-8'))
+        uns_v22 = json.loads((ROOT / 'outputs/v2_models/unsupervised_v2_2.json').read_text(encoding='utf-8'))
         cog_bench = json.loads((ROOT / 'outputs/v2_models/cognitive_load_benchmark_v2.json').read_text(encoding='utf-8'))
         ling_bench = json.loads((ROOT / 'outputs/v2_models/linguistic_difficulty_benchmark_v2.json').read_text(encoding='utf-8'))
         apr_data = json.loads((ROOT / 'outputs/v2_models/apriori_co_error_rules_v2.json').read_text(encoding='utf-8'))
@@ -325,7 +326,9 @@ def create_app(db_path=None):
                 'selected_k': uns_bench['selected_k'],
                 'groups': [{'number': g['number'], 'title': g['title'], 'share': g['snapshot_share']} for g in uns_v21['groups']],
                 'pca_cum2d': uns_bench['methods']['pca']['cumulative_variance_2d'],
-                'production_version': uns_v21['version'],
+                'production_version': uns_v22['version'],
+                'group_assignment': uns_v22['group_assignment'],
+                'silhouette_gaussian_null_std6': uns_v22['gaussian_null_silhouette_std6_k3'],
                 'kmeans_space': uns_v21['space'],
                 'kmeans_training_snapshots': uns_v21['kmeans_training_snapshots'],
                 'silhouette': uns_v21['silhouette_kmeans_space'],

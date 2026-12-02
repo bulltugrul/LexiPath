@@ -831,12 +831,9 @@ function renderPredictionBox(q) {
       ${learningZoneGaugeSvg(p.p_correct)}
       <div class="meta-chips">
         <span class="meta-chip">Interval Δt: ${esc(p.dt_label)}</span>
-        <span class="meta-chip">Half-Life h: ${esc(p.half_life_label)}</span>
-        ${com.p_hlr !== undefined ? `<span class="meta-chip">HLR Decay: ${pct(com.p_hlr)}</span>` : ''}
-        ${p.hlr_tail_extrapolated ? '<span class="meta-chip">HLR Tail Decay (&gt;7d tree horizon)</span>' : ''}
+        ${p.hlr_tail_extrapolated ? '<span class="meta-chip">Long-gap decay (&gt;28 days, beyond training data)</span>' : ''}
         ${p.prediction_scope === 'transfer_proxy' ? `<span class="meta-chip">${esc(p.prediction_scope_label || 'Transfer Proxy')}</span>` : ''}
-        ${cog.expected_seconds !== undefined ? `<span class="meta-chip">Est. Exercise RT Proxy: ~${Number(cog.expected_seconds).toFixed(1)}s (${esc(cog.hesitation_risk)})</span>` : ''}
-        ${com.consensus_label ? `<span class="meta-chip">${esc(com.consensus_label)} (σ=${Number(com.epistemic_std || 0).toFixed(3)})</span>` : ''}
+        ${com.epistemic_std !== undefined ? `<span class="meta-chip">Model disagreement σ=${Number(com.epistemic_std || 0).toFixed(3)} (shown only)</span>` : ''}
         <span class="meta-chip">${esc(prevLbl)}</span>
         <span class="meta-chip">Utility U=${Number(ut.total || 0).toFixed(3)}</span>
         ${Math.abs(Number(ut.interest_bonus || 0)) >= 0.005 ? `<span class="meta-chip">Interest ${Number(ut.interest_bonus) >= 0 ? '+' : ''}${Number(ut.interest_bonus).toFixed(2)}</span>` : ''}
@@ -851,7 +848,7 @@ function renderPredictionBox(q) {
             <dt>Learning Zone / Repair / Urgency</dt><dd>${Number(ut.learning_zone || 0).toFixed(2)} / ${Number(ut.repair_need || 0).toFixed(2)} / ${Number(ut.urgency_bonus || 0).toFixed(2)}</dd>
             <dt>Interest (topic / liked picture / look-alike)</dt><dd>${Number(ut.interest_detail?.topic || 0).toFixed(2)} / +${Number(ut.interest_detail?.favourite || 0).toFixed(2)} / +${Number(ut.interest_detail?.neighbour || 0).toFixed(2)}</dd>
             <dt>Mode focus (this word's weak mode +, strong mode −)</dt><dd>${Number(ut.mode_need || 0) >= 0 ? '+' : ''}${Number(ut.mode_need || 0).toFixed(2)}</dd>
-            <dt>Visual / Hesit. / Unc. / Co-Err</dt><dd>+${Number(ut.visual_bonus || 0).toFixed(2)} / +${Number(ut.hesitation_bonus || 0).toFixed(2)} / +${Number(ut.uncertainty_bonus || 0).toFixed(2)} / +${Number(ut.co_error_bonus || 0).toFixed(2)}</dd>
+            <dt>Visual queue / Hint re-check / Mix-up / Co-Err</dt><dd>+${Number(ut.visual_bonus || 0).toFixed(2)} / +${Number(ut.assisted_followup_bonus || 0).toFixed(2)} / +${Number(ut.confusion_bonus || 0).toFixed(2)} / +${Number(ut.co_error_bonus || 0).toFixed(2)}</dd>
           </dl>
           <dl>
             <dt>Window 1h (wins/att)</dt><dd>${(tr.w1h || [0, 0]).join('/')}</dd>
@@ -1457,7 +1454,7 @@ function wordMapHtml(data) {
   return `
     <div class="panel wordmap" style="margin-top:20px">
       <h2>Your Word Map</h2>
-      <p class="small-copy">Status from the recall model right now: mastered = passed separately in Writing and Listening (last answer in each correct), at least 2 correct answers and a memory half-life of 7+ days; a small W or L on a word marks the mode it still needs; review due = predicted recall under 70% or more time passed than the word's half-life.</p>
+      <p class="small-copy">Status from the recall model right now: mastered = passed separately in Writing and Listening (last answer in each correct), at least 2 correct answers and a predicted recall of 80%+ one week from now; a small W or L on a word marks the mode it still needs; review due = predicted recall under 70% now.</p>
       <div class="wordmap-legend">${legend}</div>
       ${rows}
     </div>`;
